@@ -1,0 +1,15 @@
+{
+  "days": ["sunday", "monday"],
+  "morning": {
+    "origin": "Porto",
+    "destination": "Lisbon",
+    "departure": "06:45"
+  },
+  "evening": {
+    "origin": "Lisbon",
+    "destination": "Porto",
+    "departure": "19:39"
+  },
+  "stop_minutes_before": 15,
+  "check_interval_minutes": 5
+}

@@ -1,10 +1,10 @@
 """
 Book one CP train through the seat map.
 
-This script signs in, selects the 06:45 Porto Campanhã to Lisboa Oriente
-train, applies the Passe Ferroviário Verde, and keeps a seat facing the
-direction of travel. It confirms the purchase only when the total is
-€0.00 and stops when the purchase page does not open.
+This script signs in, selects the requested departure, applies the Passe
+Ferroviário Verde, and keeps a seat facing the direction of travel. It
+confirms the purchase only when the total is €0.00 and stops when the
+purchase page does not open.
 """
 
 import os
@@ -20,13 +20,6 @@ from playwright.sync_api import (
 )
 
 load_dotenv()
-
-
-SEARCH_URL = (
-    "https://www.cp.pt/pt/resultado-pesquisa"
-    "?passageiros=1&selectedClass=2&startDate=2026-10-16"
-    "&departureStation=94-2006&arrivalStation=94-31039"
-)
 
 
 def sign_in(page: Page) -> None:
@@ -76,24 +69,57 @@ def accept_cookies(page: Page) -> None:
         return
 
 
-def select_departure(page: Page) -> None:
-    """Select the 06:45 departure.
+def search_url(start_date: str, departure_station: str, arrival_station: str) -> str:
+    """Build the Portuguese search page for one date and direction.
+
+    Args:
+        start_date: Travel date as YYYY-MM-DD.
+        departure_station: CP id of the origin station.
+        arrival_station: CP id of the destination station.
+
+    Returns:
+        The results URL with one passenger and second class.
+    """
+    return (
+        "https://www.cp.pt/pt/resultado-pesquisa"
+        f"?passageiros=1&selectedClass=2&startDate={start_date}"
+        f"&departureStation={departure_station}&arrivalStation={arrival_station}"
+    )
+
+
+def select_departure(page: Page, departure: str) -> bool:
+    """Select the departure at the requested time.
 
     Args:
         page: Search results page that lists the departures.
+        departure: Departure time as HH:MM.
+
+    Returns:
+        False when the results are visible and this time is not among them.
+
+    Raises:
+        PlaywrightTimeoutError: The results list did not appear.
     """
     page.get_by_role(
         "button",
-        name=re.compile(r"^Selecionar ida das 06:45\b"),
-    ).click()
+        name=re.compile(r"^Selecionar ida das "),
+    ).first.wait_for(timeout=30_000)
+    button = page.get_by_role(
+        "button",
+        name=re.compile(rf"^Selecionar ida das {re.escape(departure)}\b"),
+    )
+    if button.count() == 0:
+        return False
+    button.click()
     page.get_by_role("button", name="Comprar").wait_for(timeout=15_000)
+    return True
 
 
 def accept_terms_and_continue(page: Page) -> None:
     """Accept the sales terms and continue to purchase.
 
     Args:
-        page: Page where the 06:45 train is already selected.
+        page: Page where the requested train is already selected.
     """
     page.get_by_role("button", name="Comprar").click()
     page.locator("span.custom-checkbox").click()
@@ -243,27 +269,55 @@ def confirm_purchase(page: Page) -> None:
     page.get_by_role("button", name="Confirmar").click()
 
 
-def book() -> None:
-    """Run one purchase attempt and keep the window until Enter is pressed."""
+def purchase_confirmed(page: Page) -> bool:
+    """Return True when the issued-ticket page shows Ver bilhetes.
+
+    Args:
+        page: Page shown after Confirmar was pressed.
+
+    Returns:
+        True when the sucesso-bilhetes address is open and Ver bilhetes is visible.
+    """
+    try:
+        page.wait_for_url(re.compile(r"sucesso-bilhetes"), timeout=20_000)
+        page.get_by_text(re.compile(r"ver bilhetes", re.IGNORECASE)).first.wait_for(timeout=10_000)
+    except PlaywrightTimeoutError:
+        return False
+    return True
+
+
+def book(start_date: str, departure_station: str, arrival_station: str, departure: str) -> bool | None:
+    """Run one purchase attempt in a hidden browser.
+
+    Args:
+        start_date: Travel date as YYYY-MM-DD.
+        departure_station: CP id of the origin station.
+        arrival_station: CP id of the destination station.
+        departure: Departure time as HH:MM.
+
+    Returns:
+        True when the success page shows Ver bilhetes. False when CP shows
+        the no-seat page or the ticket page does not appear. None when the
+        requested departure time is not in the results.
+    """
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=False)
+        browser = playwright.chromium.launch(headless=True)
         context = browser.new_context(locale="pt-PT")
         page = context.new_page()
-        sign_in(page)
-        page.goto(SEARCH_URL, timeout=60_000)
-        accept_cookies(page)
-        select_departure(page)
-        accept_terms_and_continue(page)
-        if seats_unavailable(page):
+        try:
+            sign_in(page)
+            page.goto(search_url(start_date, departure_station, arrival_station), timeout=60_000)
+            accept_cookies(page)
+            if not select_departure(page, departure):
+                return None
+            accept_terms_and_continue(page)
+            if seats_unavailable(page):
+                return False
+            apply_green_pass(page)
+            select_forward_seat(page)
+            proceed_to_payment(page)
+            confirm_purchase(page)
+            return purchase_confirmed(page)
+        finally:
             browser.close()
-            return
-        apply_green_pass(page)
-        select_forward_seat(page)
-        proceed_to_payment(page)
-        confirm_purchase(page)
-        input("Нажми Enter, чтобы закрыть браузер... ")
-        browser.close()
 
-
-if __name__ == "__main__":
-    book()
