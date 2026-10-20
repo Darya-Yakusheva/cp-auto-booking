@@ -173,22 +173,27 @@ def apply_green_pass(page: Page) -> None:
     page.get_by_role("button", name="Avançar", exact=True).click()
 
 
-def _forward_seats(page: Page, state: str, enabled_only: bool) -> Locator:
-    """Return seats facing the train for one seat state.
+def _seats(page: Page, state: str, forward_only: bool, enabled_only: bool = False) -> Locator:
+    """Return seat buttons in the open carriage.
 
     Args:
         page: Purchase page showing the carriage seat map.
         state: Seat state class suffix, such as free or active.
+        forward_only: Whether the seat must face the direction of travel.
         enabled_only: Whether disabled seat buttons are excluded.
 
     Returns:
-        Locator for the matching seat buttons. The arrow image decides
-        which side is forward: a reversed arrow needs seat--inverted.
+        Locator for the matching seat buttons. A reversed arrow needs
+        seat--inverted.
     """
-    style = page.locator("img[alt='arrow-direction']").get_attribute("style") or ""
-    facing = ".seat--inverted" if "rotate(180deg)" in style.replace(" ", "") else ":not(.seat--inverted)"
+    facing = ""
+    if forward_only:
+        style = page.locator(
+            ".seating-map__attribute-direction img[alt='arrow-direction']"
+        ).first.get_attribute("style") or ""
+        facing = ".seat--inverted" if "rotate(180deg)" in style.replace(" ", "") else ":not(.seat--inverted)"
     enabled = ":not([disabled])" if enabled_only else ""
-    return page.locator(f"button.seat.seat--{state}{facing}{enabled}").filter(
+    return page.locator(f"button.seat.seat--{state}{facing}{enabled}:not(.clean-seat)").filter(
         has_not=page.locator(".accessibility-wheelchair, .accessibility-bicycle")
     )
 
@@ -202,39 +207,135 @@ def _advance(page: Page) -> None:
     page.get_by_role("button", name="Avançar", exact=True).last.click()
 
 
-def select_forward_seat(page: Page) -> None:
-    """Keep a free seat facing the train, then continue.
+def _open_carriage(page: Page, carriage: Locator) -> None:
+    """Show one carriage on the seat map.
+
+    Args:
+        page: Purchase page showing the carriage list.
+        carriage: Enabled carriage option to open.
+
+    Raises:
+        PlaywrightTimeoutError: The carriage does not become selected.
+    """
+    if carriage.get_attribute("aria-selected") == "true":
+        return
+    label = carriage.get_attribute("aria-label") or ""
+    number = label.split(",")[0]
+    carriage.click()
+    page.get_by_role(
+        "option",
+        name=re.compile(rf"^{re.escape(number)},"),
+        selected=True,
+    ).wait_for(timeout=10_000)
+
+
+def _seat_number(seat: Locator) -> str:
+    """Return the number printed on a seat button.
+
+    Args:
+        seat: One seat button on the carriage map.
+    """
+    number = (seat.locator(".seat-number").text_content() or "").strip()
+    if number:
+        return number
+    label = seat.get_attribute("aria-label") or ""
+    match = re.search(r"Assento (\d+)", label)
+    if match is None:
+        return ""
+    return match.group(1)
+
+
+def _save_seat(page: Page, seat: Locator) -> None:
+    """Select one seat and save the change.
+
+    Args:
+        page: Seat map in edit mode.
+        seat: Enabled free seat button to select.
+
+    Raises:
+        SystemExit: The seat does not become selected or the save does not finish.
+    """
+    number = _seat_number(seat)
+    seat.scroll_into_view_if_needed()
+    seat.click()
+    try:
+        page.locator("button.seat.seat--active:not(.clean-seat)").filter(
+            has=page.locator(".seat-number", has_text=re.compile(rf"^{re.escape(number)}$"))
+        ).first.wait_for(timeout=10_000)
+    except PlaywrightTimeoutError:
+        raise SystemExit("Место не выбралось.")
+    label = page.locator("button.carriage-item[aria-selected='true']").get_attribute("aria-label") or ""
+    print(f"Выбрано место {number}, {label}.")
+    page.get_by_role("button", name="Guardar novos lugares").click()
+    try:
+        page.get_by_role("button", name="Alterar lugares").wait_for(timeout=20_000)
+    except PlaywrightTimeoutError:
+        raise SystemExit("Новое место не сохранилось.")
+
+
+def _train_is_full(page: Page) -> bool:
+    """Return True when every carriage is reported as 100% full.
+
+    Args:
+        page: Purchase page showing the carriage list.
+    """
+    carriages = page.get_by_role("listbox").get_by_role("option")
+    count = carriages.count()
+    if count == 0:
+        return False
+    for index in range(count):
+        label = carriages.nth(index).get_attribute("aria-label") or ""
+        if "100%" not in label:
+            return False
+    return True
+
+
+def select_best_seat(page: Page) -> bool:
+    """Choose the best available seat, then continue.
+
+    Every carriage is checked before seat editing starts. A full train keeps
+    the assigned seat. Otherwise the script looks for a free forward seat,
+    then any free seat.
 
     Args:
         page: Purchase page showing the carriage seat map.
 
+    Returns:
+        False when seat editing found no free seat. The caller retries later.
+
     Raises:
-        SystemExit: The chosen seat does not become selected.
+        SystemExit: The chosen seat does not become selected or saved.
     """
-    page.locator("img[alt='arrow-direction']").wait_for(timeout=20_000)
-    page.locator("button.seat.seat--active").first.wait_for(timeout=20_000)
-    current = _forward_seats(page, "active", enabled_only=False)
+    page.locator(
+        ".seating-map__attribute-direction img[alt='arrow-direction']"
+    ).first.wait_for(timeout=20_000)
+    active = page.locator("button.seat.seat--active:not(.clean-seat)")
+    active.first.wait_for(timeout=20_000)
+    current = _seats(page, "active", forward_only=True)
     if current.count() > 0:
-        number = current.first.locator(".seat-number").inner_text().strip()
+        number = _seat_number(current.first)
         print(f"Место {number} уже по ходу поезда.")
         _advance(page)
-        return
-    if _forward_seats(page, "free", enabled_only=False).count() == 0:
-        number = page.locator("button.seat.seat--active .seat-number").first.inner_text().strip()
-        print(f"Места по ходу нет. Оставлено место {number}.")
+        return True
+    if _train_is_full(page):
+        number = _seat_number(active.first)
+        print(f"Оставлено место {number}: весь остальной поезд занят.")
         _advance(page)
-        return
+        return True
     page.get_by_role("button", name="Alterar lugares").click()
-    seat = _forward_seats(page, "free", enabled_only=True)
-    seat.first.click()
-    try:
-        chosen = _forward_seats(page, "active", enabled_only=False)
-        chosen.first.wait_for(timeout=10_000)
-    except PlaywrightTimeoutError:
-        raise SystemExit("Место по ходу поезда не выбралось.")
-    number = chosen.first.locator(".seat-number").inner_text().strip()
-    print(f"Выбрано место {number} по ходу поезда.")
-    _advance(page)
+    page.get_by_role("button", name="Guardar novos lugares").wait_for(timeout=15_000)
+    carriages = page.get_by_role("listbox").get_by_role("option", disabled=False)
+    for forward_only in (True, False):
+        for index in range(carriages.count()):
+            _open_carriage(page, carriages.nth(index))
+            seats = _seats(page, "free", forward_only, enabled_only=True)
+            if seats.count() == 0:
+                continue
+            _save_seat(page, seats.first)
+            _advance(page)
+            return True
+    print("Свободного места нет. Попытка остановлена, повторим позже.")
+    return False
 
 
 def proceed_to_payment(page: Page) -> None:
@@ -314,7 +415,8 @@ def book(start_date: str, departure_station: str, arrival_station: str, departur
             if seats_unavailable(page):
                 return False
             apply_green_pass(page)
-            select_forward_seat(page)
+            if not select_best_seat(page):
+                return False
             proceed_to_payment(page)
             confirm_purchase(page)
             return purchase_confirmed(page)

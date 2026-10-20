@@ -38,14 +38,15 @@ Leave the terminal open. Stop the process with Ctrl+C. The computer has to stay 
 The script signs in, accepts cookies, selects the requested train, accepts the sales terms, and applies the rail pass.
 
 - If the results list is open and the requested time is not in it, that departure is skipped until the process is restarted.
-- If CP opens the no-seat page, the attempt stops and retries after `check_interval_minutes`.
+- If CP opens the no-seat page, that departure waits `check_interval_minutes`. Another trip whose sale opens during the wait is booked first.
 - If the assigned seat faces the direction of travel, the script continues.
-- If a free seat faces that direction, the script selects it.
-- If none does, the script keeps the seat CP assigned.
+- If every carriage is 100% full, the script keeps the assigned seat.
+- If a free seat faces that direction, the script selects it. Other carriages that are not full are opened when the current one has none.
+- If none does, the script selects any other free seat.
 - `Confirmar` is pressed once. If the payable total is shown and is not `0,00 €`, it is not pressed.
 - A purchase counts only when the page address contains `sucesso-bilhetes` and the text "ver bilhetes" is visible. The script does not open the tickets.
 
-Any other failure is printed as a traceback. The same departure is tried again after the schedule pause.
+Any other failure is printed as a traceback. That departure waits out the same pause, and another due trip can run during the wait.
 
 ## Schedule
 
@@ -53,4 +54,4 @@ Any other failure is printed as a traceback. The same departure is tried again a
 
 Booking starts 23 hours, 59 minutes, and 30 seconds before departure. A Monday 06:45 train therefore starts on Sunday at 06:45:30. `Porto` and `Lisbon` in the file are the station names; their CP ids live in `trips.py`.
 
-`stop_minutes_before` ends retries for that departure. `check_interval_minutes` is the pause between a no-seat result and the next try. A finished purchase, and a departure that was not listed, stay in memory only. Restarting the process forgets both, and the weekly lines in `schedule.json` are never deleted.
+`stop_minutes_before` ends retries for that departure. `check_interval_minutes` is the pause before the same departure is tried again. A different departure is not held behind that pause. A finished purchase, and a departure that was not listed, stay in memory until that train has left. Restarting the process forgets them sooner, and the weekly lines in `schedule.json` are never deleted.

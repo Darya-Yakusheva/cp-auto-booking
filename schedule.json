@@ -1,5 +1,5 @@
 {
-  "days": ["sunday", "monday"],
+  "days": ["monday", "thursday"],
   "morning": {
     "origin": "Porto",
     "destination": "Lisbon",

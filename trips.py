@@ -141,25 +141,6 @@ def opens_at(departure: datetime) -> datetime:
     return departure - timedelta(hours=23, minutes=59, seconds=30)
 
 
-def next_run(trip: Trip, now: datetime) -> tuple[datetime, datetime]:
-    """Return when to start booking and when the train leaves.
-
-    Args:
-        trip: Recurring weekday and clock time.
-        now: Current moment.
-
-    Returns:
-        Start time and departure, both in Europe/Lisbon. If the 24-hour
-        window is already open, the start time is now.
-    """
-    departure = next_departure(trip, now)
-    sale_start = opens_at(departure)
-    now = now.astimezone(LISBON)
-    if sale_start < now:
-        sale_start = now
-    return sale_start, departure
-
-
 def travel_date(departure: datetime) -> str:
     """Return the website date for a departure.
 
