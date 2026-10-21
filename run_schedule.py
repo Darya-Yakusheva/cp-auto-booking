@@ -108,14 +108,14 @@ def run(path: str = "schedule.json") -> None:
         planned.sort(key=lambda item: item[0])
         attempt_at, departure, trip = planned[0]
         print(
-            f"Поезд {trip.origin} → {trip.destination}, "
-            f"{travel_date(departure)} в {departure:%H:%M}."
+            f"Следующее бронирование: поезд {trip.origin} → {trip.destination}, "
+            f"{travel_date(departure)} в {departure:%H:%M}." + "\n"
         )
         if departure in retry_after:
-            print(f"Повтор попытки бронирования {attempt_at:%Y-%m-%d %H:%M}.")
+            print(f"Повтор попытки бронирования {attempt_at:%Y-%m-%d %H:%M}." + "\n")
         else:
             print(f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.")
-            print(f"Запускаем процесс бронирования {attempt_at:%Y-%m-%d %H:%M}.")
+            print(f"Процесс бронирования будет начат {attempt_at:%Y-%m-%d %H:%M}." + "\n")
         wait_until(attempt_at)
         try:
             purchased = book(
@@ -126,13 +126,13 @@ def run(path: str = "schedule.json") -> None:
             )
         except (Exception, SystemExit):
             traceback.print_exc()
-            print("Попытка сорвалась. Повтор после паузы из расписания.")
+            print("Попытка сорвалась. Повтор после паузы из расписания." + "\n")
             retry_after[departure] = datetime.now(LISBON) + _retry_delay(path)
             continue
         if purchased is None:
             print(
                 f"Поезда в {departure:%H:%M} нет в расписании на {travel_date(departure)}. "
-                "Попытка пропущена."
+                "Попытка пропущена." + "\n"
             )
             booked.add(departure)
             retry_after.pop(departure, None)
@@ -143,9 +143,10 @@ def run(path: str = "schedule.json") -> None:
             print(
                 f"Куплено. Этот отъезд убран из очереди: "
                 f"{trip.origin} → {trip.destination} {travel_date(departure)} в {departure:%H:%M}."
-                )
+                + "\n"
+            )
             continue
-        print("Мест нет. Повтор после паузы из расписания.")
+        print("Мест нет. Повтор после паузы из расписания." + "\n")
         retry_after[departure] = datetime.now(LISBON) + _retry_delay(path)
 
 

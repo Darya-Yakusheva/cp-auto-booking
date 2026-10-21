@@ -245,12 +245,13 @@ def _seat_number(seat: Locator) -> str:
     return match.group(1)
 
 
-def _save_seat(page: Page, seat: Locator) -> None:
+def _save_seat(page: Page, seat: Locator, faces_forward: bool) -> None:
     """Select one seat and save the change.
 
     Args:
         page: Seat map in edit mode.
         seat: Enabled free seat button to select.
+        faces_forward: Whether this seat faces the direction of travel.
 
     Raises:
         SystemExit: The seat does not become selected or the save does not finish.
@@ -265,7 +266,8 @@ def _save_seat(page: Page, seat: Locator) -> None:
     except PlaywrightTimeoutError:
         raise SystemExit("Место не выбралось.")
     label = page.locator("button.carriage-item[aria-selected='true']").get_attribute("aria-label") or ""
-    print(f"Выбрано место {number}, {label}.")
+    direction = "По ходу поезда" if faces_forward else "Против хода поезда"
+    print(f"Выбрано место {number}, {label}. {direction}.")
     page.get_by_role("button", name="Guardar novos lugares").click()
     try:
         page.get_by_role("button", name="Alterar lugares").wait_for(timeout=20_000)
@@ -331,7 +333,7 @@ def select_best_seat(page: Page) -> bool:
             seats = _seats(page, "free", forward_only, enabled_only=True)
             if seats.count() == 0:
                 continue
-            _save_seat(page, seats.first)
+            _save_seat(page, seats.first, forward_only)
             _advance(page)
             return True
     print("Свободного места нет. Попытка остановлена, повторим позже.")
