@@ -98,6 +98,9 @@ def run(path: str = "schedule.json") -> None:
 
     Args:
         path: Path to the schedule JSON file.
+
+    Raises:
+        SystemExit: The schedule file contains no trips.
     """
     booked: set[datetime] = set()
     retry_after: dict[datetime, datetime] = {}
@@ -105,6 +108,8 @@ def run(path: str = "schedule.json") -> None:
         now = datetime.now(LISBON)
         _forget_past(booked, retry_after, now)
         planned = _upcoming(path, now, booked, retry_after)
+        if not planned:
+            raise SystemExit("В расписании нет рейсов.")
         planned.sort(key=lambda item: item[0])
         attempt_at, departure, trip = planned[0]
         print(

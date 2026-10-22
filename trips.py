@@ -2,7 +2,7 @@
 Trip schedule for the standing CP commute.
 
 This module reads the weekly schedule and expands it into concrete trips.
-Each configured day is combined with the morning slot and the evening slot.
+Each configured day is combined with whichever of the morning and evening slots is present.
 """
 
 import json
@@ -66,22 +66,22 @@ def _parse_departure(value):
     return time(int(hour), int(minute))
 
 
-def load_trips(path):
+def load_trips(path: str) -> list[Trip]:
     """Expand the schedule file into one trip per day and slot.
 
-    Each name in "days" is combined with the morning slot and the evening
-    slot. check_interval_minutes stays in the file: it belongs to the whole
-    schedule, not to one trip.
+    Each name in "days" is combined with whichever of the morning and evening
+    slots is present. A missing slot is skipped. check_interval_minutes stays
+    in the file: it belongs to the whole schedule, not to one trip.
 
     Args:
         path: Path to the schedule JSON file.
 
     Returns:
-        Monday morning, Monday evening, Thursday morning, and Thursday
-        evening, in that order when the file lists those days.
+        The configured day and slot pairs, morning before evening.
 
     Raises:
-        KeyError: If a required schedule key or day name is missing.
+        KeyError: If a required schedule key, day name, or field inside a
+            present slot is missing.
         ValueError: If a departure string is not HH:MM.
         json.JSONDecodeError: If the file is not valid JSON.
     """
@@ -92,6 +92,8 @@ def load_trips(path):
     trips = []
     for day_name in schedule["days"]:
         for slot_name in ("morning", "evening"):
+            if slot_name not in schedule:
+                continue
             slot = schedule[slot_name]
             trips.append(
                 Trip(

@@ -39,18 +39,19 @@ The script signs in, accepts cookies, selects the requested train, accepts the s
 
 - If the results list is open and the requested time is not in it, that departure is skipped until the process is restarted.
 - If CP opens the no-seat page, that departure waits `check_interval_minutes`. Another trip whose sale opens during the wait is booked first.
-- If the assigned seat faces the direction of travel, the script continues.
 - If every carriage is 100% full, the script keeps the assigned seat.
-- If a free seat faces that direction, the script selects it. Other carriages that are not full are opened when the current one has none.
-- If none does, the script selects any other free seat.
+- If that seat already has a socket and faces the direction of travel, the script keeps it without opening the seat editor.
+- Otherwise the assigned seat is remembered. Carriages that are not 100% full are opened once, and the seat is replaced only by a better one. The order is: a socket facing forward, a socket facing backward, a window seat facing forward, a window seat facing backward, an aisle seat facing forward, then any remaining aisle seat. Window seats are the first and last rows of the map. A socket is the power mark on the seat. Wheelchair and bicycle seats are skipped.
+- If nothing better is free, the remembered seat is selected again and saved.
+- If editing finds no free seat, the attempt stops and the departure is retried after the pause.
 - `Confirmar` is pressed once. If the payable total is shown and is not `0,00 €`, it is not pressed.
-- A purchase counts only when the page address contains `sucesso-bilhetes` and the text "ver bilhetes" is visible. The script does not open the tickets.
+- A purchase counts only when the page address contains `sucesso-bilhetes` and the text "ver bilhetes" is visible. The script does not open the tickets. If that page is not recognized, the departure is retried, which can buy a second ticket.
 
 Any other failure is printed as a traceback. That departure waits out the same pause, and another due trip can run during the wait.
 
 ## Schedule
 
-`schedule.json` is the weekly template. `days` lists weekday names. Each day uses the morning and evening slots. `trips.py` turns that into the next future departure in Europe/Lisbon and formats the travel date as `YYYY-MM-DD`.
+`schedule.json` is the weekly template. `days` lists weekday names. Each day uses whichever of the morning and evening blocks is present. A missing block is skipped. An empty block is still read and must contain a station and a departure time. `trips.py` turns that into the next future departure in Europe/Lisbon and formats the travel date as `YYYY-MM-DD`. If the file describes no trips, the scheduler stops.
 
 Booking starts 23 hours, 59 minutes, and 30 seconds before departure. A Monday 06:45 train therefore starts on Sunday at 06:45:30. `Porto` and `Lisbon` in the file are the station names; their CP ids live in `trips.py`.
 
