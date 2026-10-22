@@ -21,9 +21,13 @@ Create a `.env` file in the project directory. It is ignored by git.
 CP_LOGIN=
 CP_PASSWORD=
 CP_CARD=
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=
 ```
 
 `CP_LOGIN` and `CP_PASSWORD` are the myCP email and password. `CP_CARD` is the transport card number entered under Informação adicional after selecting Passe Ferroviário Verde.
+
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are optional. When both are set, Telegram receives the next booking, the moment a first attempt starts, a successful purchase, a train missing from the timetable, and at most one notice per hour when seats are unavailable or an attempt fails. The terminal still prints every step. Without the two values, messages stay in the terminal only.
 
 ## Run
 

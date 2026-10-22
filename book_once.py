@@ -144,7 +144,6 @@ def seats_unavailable(page: Page) -> bool:
     except PlaywrightTimeoutError:
         raise SystemExit(f"После согласия открылась неожиданная страница: {page.url}")
     if re.search(r"sem-lugares", page.url):
-        print("Мест нет. Попытка остановлена, повторим позже.")
         return True
     return False
 

@@ -12,6 +12,7 @@ import traceback
 from datetime import datetime, timedelta
 
 from book_once import book
+from telegram_bot import forget_notices, notify, notify_hourly
 from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, travel_date
 
 
@@ -78,6 +79,55 @@ def _forget_past(booked: set[datetime], retry_after: dict[datetime, datetime], n
             del retry_after[departure]
 
 
+def _trip_line(trip: Trip, departure: datetime) -> str:
+    """Return the route and departure shown in a notice.
+
+    Args:
+        trip: Scheduled origin, destination, and weekday.
+        departure: This occurrence in Europe/Lisbon.
+
+    Returns:
+        Origin, destination, travel date, and departure time.
+    """
+    return (
+        f"{trip.origin} → {trip.destination}, "
+        f"{travel_date(departure)} в {departure:%H:%M}"
+    )
+
+
+def _report(text: str) -> None:
+    """Print a notice and send the same text to Telegram.
+
+    Args:
+        text: Notice body.
+    """
+    print(f"{text}\n")
+    notify(text)
+
+
+def _close(booked: set[datetime], retry_after: dict[datetime, datetime], departure: datetime) -> None:
+    """Remember a departure that must not be tried again this week.
+
+    Args:
+        booked: Departures already purchased or skipped.
+        retry_after: Earliest moment when a failed departure may be tried again.
+        departure: Train departure to close.
+    """
+    booked.add(departure)
+    retry_after.pop(departure, None)
+
+
+def _pause(path: str, retry_after: dict[datetime, datetime], departure: datetime) -> None:
+    """Set the next attempt for a departure that failed.
+
+    Args:
+        path: Path to the schedule JSON file.
+        retry_after: Earliest moment when a failed departure may be tried again.
+        departure: Train departure to retry.
+    """
+    retry_after[departure] = datetime.now(LISBON) + _retry_delay(path)
+
+
 def _retry_delay(path: str) -> timedelta:
     """Return how long a failed departure waits before another attempt.
 
@@ -89,12 +139,12 @@ def _retry_delay(path: str) -> timedelta:
     return timedelta(minutes=minutes)
 
 
-def run(path: str = "schedule.json") -> None:
+def run(path: str) -> None:
     """Book each upcoming trip from the schedule, one at a time.
 
-    A no-seat page and a missing success page are already reported by the
-    booking step. Any other failure is printed here. The failed departure
-    waits out its retry pause, and another trip can be booked during that wait.
+    The terminal and Telegram use the same sentence for each outcome. A retry
+    of the same departure is printed only. The failed departure waits out its
+    retry pause, and another trip can be booked during that wait.
 
     Args:
         path: Path to the schedule JSON file.
@@ -104,24 +154,28 @@ def run(path: str = "schedule.json") -> None:
     """
     booked: set[datetime] = set()
     retry_after: dict[datetime, datetime] = {}
+    notified: dict[tuple[datetime, str], datetime] = {}
     while True:
         now = datetime.now(LISBON)
         _forget_past(booked, retry_after, now)
+        forget_notices(notified, now)
         planned = _upcoming(path, now, booked, retry_after)
         if not planned:
             raise SystemExit("В расписании нет рейсов.")
         planned.sort(key=lambda item: item[0])
         attempt_at, departure, trip = planned[0]
-        print(
-            f"Следующее бронирование: поезд {trip.origin} → {trip.destination}, "
-            f"{travel_date(departure)} в {departure:%H:%M}." + "\n"
-        )
+        line = _trip_line(trip, departure)
         if departure in retry_after:
-            print(f"Повтор попытки бронирования {attempt_at:%Y-%m-%d %H:%M}." + "\n")
+            print(f"Повтор попытки бронирования: {line}. Следующая попытка {attempt_at:%Y-%m-%d %H:%M}.\n")
         else:
-            print(f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.")
-            print(f"Процесс бронирования будет начат {attempt_at:%Y-%m-%d %H:%M}." + "\n")
+            _report(
+                f"Следующее бронирование: {line}.\n"
+                f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.\n"
+                f"Процесс бронирования будет начат {attempt_at:%Y-%m-%d %H:%M}."
+            )
         wait_until(attempt_at)
+        if departure not in retry_after:
+            _report(f"Бронирование началось: {line}.")
         try:
             purchased = book(
                 travel_date(departure),
@@ -131,29 +185,24 @@ def run(path: str = "schedule.json") -> None:
             )
         except (Exception, SystemExit):
             traceback.print_exc()
-            print("Попытка сорвалась. Повтор после паузы из расписания." + "\n")
-            retry_after[departure] = datetime.now(LISBON) + _retry_delay(path)
+            text = f"Попытка сорвалась: {line}. Повторим позже."
+            print(f"{text}\n")
+            notify_hourly(notified, departure, "failed", text)
+            _pause(path, retry_after, departure)
             continue
         if purchased is None:
-            print(
-                f"Поезда в {departure:%H:%M} нет в расписании на {travel_date(departure)}. "
-                "Попытка пропущена." + "\n"
-            )
-            booked.add(departure)
-            retry_after.pop(departure, None)
+            _close(booked, retry_after, departure)
+            _report(f"Поезда нет в расписании: {line}. Попытка пропущена.")
             continue
         if purchased:
-            booked.add(departure)
-            retry_after.pop(departure, None)
-            print(
-                f"Куплено. Этот отъезд убран из очереди: "
-                f"{trip.origin} → {trip.destination} {travel_date(departure)} в {departure:%H:%M}."
-                + "\n"
-            )
+            _close(booked, retry_after, departure)
+            _report(f"Куплено: {line}.")
             continue
-        print("Мест нет. Повтор после паузы из расписания." + "\n")
-        retry_after[departure] = datetime.now(LISBON) + _retry_delay(path)
+        text = f"Мест нет: {line}. Повторим позже."
+        print(f"{text}\n")
+        notify_hourly(notified, departure, "no-seats", text)
+        _pause(path, retry_after, departure)
 
 
 if __name__ == "__main__":
-    run()
+    run("schedule.json")
