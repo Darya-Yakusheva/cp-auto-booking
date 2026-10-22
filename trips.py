@@ -107,6 +107,24 @@ def load_trips(path: str) -> list[Trip]:
     return trips
 
 
+def retry_delay(path: str) -> timedelta:
+    """Return how long a failed departure waits before another attempt.
+
+    Args:
+        path: Path to the schedule JSON file.
+
+    Returns:
+        The schedule pause between attempts for the same departure.
+
+    Raises:
+        KeyError: If check_interval_minutes is missing.
+        json.JSONDecodeError: If the file is not valid JSON.
+    """
+    with open(path, encoding="utf-8") as schedule_file:
+        minutes = json.load(schedule_file)["check_interval_minutes"]
+    return timedelta(minutes=minutes)
+
+
 def next_departure(trip: Trip, now: datetime) -> datetime:
     """Return the soonest departure of this trip that is still ahead.
 
@@ -116,7 +134,8 @@ def next_departure(trip: Trip, now: datetime) -> datetime:
 
     Returns:
         Departure datetime in Europe/Lisbon. A clock time that has already
-        passed on its weekday moves to the next week.
+        passed on its weekday moves to the next week and keeps the same
+        clock time when the clocks change.
     """
     now = now.astimezone(LISBON)
     days_ahead = (trip.weekday - now.weekday()) % 7
@@ -126,7 +145,11 @@ def next_departure(trip: Trip, now: datetime) -> datetime:
         tzinfo=LISBON,
     )
     if departure <= now:
-        departure += timedelta(days=7)
+        departure = datetime.combine(
+            departure.date() + timedelta(days=7),
+            trip.departure,
+            tzinfo=LISBON,
+        )
     return departure
 
 

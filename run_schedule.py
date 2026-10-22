@@ -1,19 +1,23 @@
 """
 Wait for each scheduled CP trip and book it when its sale opens.
 
-The travel date is the next matching weekday. A completed purchase is
-kept in memory until that train has left, so the same departure is not
-booked again.
+The travel date is the next matching weekday. A closed departure is kept
+in closed.json until that train has left, so a restart does not book it again.
 """
 
-import json
+import os
 import time
 import traceback
 from datetime import datetime, timedelta
 
+from dotenv import load_dotenv
+
 from book_once import book
+from closed import drop_past, load_closed, remember
 from telegram_bot import forget_notices, notify, notify_hourly
-from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, travel_date
+from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, retry_delay, travel_date
+
+load_dotenv()
 
 
 def wait_until(moment: datetime) -> None:
@@ -32,26 +36,26 @@ def wait_until(moment: datetime) -> None:
 def _upcoming(
     path: str,
     now: datetime,
-    booked: set[datetime],
+    closed: dict[datetime, str],
     retry_after: dict[datetime, datetime],
 ) -> list[tuple[datetime, datetime, Trip]]:
-    """Return the next attempt, departure, and trip for each unbooked train.
+    """Return the next attempt, departure, and trip for each open train.
 
     Args:
         path: Path to the schedule JSON file.
         now: Current moment in Europe/Lisbon.
-        booked: Departures whose purchase already finished.
+        closed: Departures that must not be booked again, with the reason.
         retry_after: Earliest moment when a failed departure may be tried again.
 
     Returns:
-        One row per schedule slot. A booked departure, or one inside the
+        One row per schedule slot. A closed departure, or one inside the
         stop window, is replaced by the same slot next week. A departure
         waiting out its retry pause is not due before that pause ends.
     """
     planned = []
     for trip in load_trips(path):
         departure = next_departure(trip, now)
-        while departure in booked or departure - now <= timedelta(minutes=trip.stop_minutes_before):
+        while departure in closed or departure - now <= timedelta(minutes=trip.stop_minutes_before):
             departure = next_departure(trip, departure)
         sale_opens = opens_at(departure)
         if sale_opens < now:
@@ -63,17 +67,21 @@ def _upcoming(
     return planned
 
 
-def _forget_past(booked: set[datetime], retry_after: dict[datetime, datetime], now: datetime) -> None:
+def _forget_past(
+    closed: dict[datetime, str],
+    retry_after: dict[datetime, datetime],
+    now: datetime,
+    closed_path: str,
+) -> None:
     """Drop departures that the schedule can no longer select.
 
     Args:
-        booked: Departures already purchased or skipped.
+        closed: Departures that must not be booked again, with the reason.
         retry_after: Earliest moment when a failed departure may be tried again.
         now: Current moment in Europe/Lisbon.
+        closed_path: Path to the closed JSON file.
     """
-    for departure in list(booked):
-        if departure <= now:
-            booked.remove(departure)
+    drop_past(closed, now, closed_path)
     for departure in list(retry_after):
         if departure <= now:
             del retry_after[departure]
@@ -105,15 +113,23 @@ def _report(text: str) -> None:
     notify(text)
 
 
-def _close(booked: set[datetime], retry_after: dict[datetime, datetime], departure: datetime) -> None:
+def _close(
+    closed: dict[datetime, str],
+    retry_after: dict[datetime, datetime],
+    departure: datetime,
+    reason: str,
+    closed_path: str,
+) -> None:
     """Remember a departure that must not be tried again this week.
 
     Args:
-        booked: Departures already purchased or skipped.
+        closed: Departures that must not be booked again, with the reason.
         retry_after: Earliest moment when a failed departure may be tried again.
         departure: Train departure to close.
+        reason: Why this departure is closed, such as "purchased".
+        closed_path: Path to the closed JSON file.
     """
-    booked.add(departure)
+    remember(closed, departure, reason, closed_path)
     retry_after.pop(departure, None)
 
 
@@ -125,41 +141,34 @@ def _pause(path: str, retry_after: dict[datetime, datetime], departure: datetime
         retry_after: Earliest moment when a failed departure may be tried again.
         departure: Train departure to retry.
     """
-    retry_after[departure] = datetime.now(LISBON) + _retry_delay(path)
-
-
-def _retry_delay(path: str) -> timedelta:
-    """Return how long a failed departure waits before another attempt.
-
-    Args:
-        path: Path to the schedule JSON file.
-    """
-    with open(path, encoding="utf-8") as schedule_file:
-        minutes = json.load(schedule_file)["check_interval_minutes"]
-    return timedelta(minutes=minutes)
+    retry_after[departure] = datetime.now(LISBON) + retry_delay(path)
 
 
 def run(path: str) -> None:
     """Book each upcoming trip from the schedule, one at a time.
 
-    The terminal and Telegram use the same sentence for each outcome. A retry
-    of the same departure is printed only. The failed departure waits out its
-    retry pause, and another trip can be booked during that wait.
+    Closed departures are read from CLOSED_PATH, or from closed.json beside
+    the process. A restart keeps them. The terminal and Telegram use the same
+    sentence for each outcome. A retry of the same departure is printed only.
+    The failed departure waits out its retry pause, and another trip can be
+    booked during that wait.
 
     Args:
         path: Path to the schedule JSON file.
 
     Raises:
-        SystemExit: The schedule file contains no trips.
+        SystemExit: The schedule file contains no trips, or the closed file
+            cannot be read or written.
     """
-    booked: set[datetime] = set()
+    closed_path = os.getenv("CLOSED_PATH", "closed.json")
+    closed = load_closed(closed_path)
     retry_after: dict[datetime, datetime] = {}
     notified: dict[tuple[datetime, str], datetime] = {}
     while True:
         now = datetime.now(LISBON)
-        _forget_past(booked, retry_after, now)
+        _forget_past(closed, retry_after, now, closed_path)
         forget_notices(notified, now)
-        planned = _upcoming(path, now, booked, retry_after)
+        planned = _upcoming(path, now, closed, retry_after)
         if not planned:
             raise SystemExit("В расписании нет рейсов.")
         planned.sort(key=lambda item: item[0])
@@ -177,7 +186,7 @@ def run(path: str) -> None:
         if departure not in retry_after:
             _report(f"Бронирование началось: {line}.")
         try:
-            purchased = book(
+            status, detail = book(
                 travel_date(departure),
                 STATIONS[trip.origin],
                 STATIONS[trip.destination],
@@ -190,13 +199,21 @@ def run(path: str) -> None:
             notify_hourly(notified, departure, "failed", text)
             _pause(path, retry_after, departure)
             continue
-        if purchased is None:
-            _close(booked, retry_after, departure)
+        if status == "missing":
+            _close(closed, retry_after, departure, "missing", closed_path)
             _report(f"Поезда нет в расписании: {line}. Попытка пропущена.")
             continue
-        if purchased:
-            _close(booked, retry_after, departure)
+        if status == "purchased":
+            _close(closed, retry_after, departure, "purchased", closed_path)
             _report(f"Куплено: {line}.")
+            continue
+        if status == "unconfirmed":
+            _close(closed, retry_after, departure, "unconfirmed", closed_path)
+            _report(
+                f"Confirmar нажат, страница успеха не открылась: {line}.\n"
+                f"{detail}\n"
+                "Повторa не будет."
+            )
             continue
         text = f"Мест нет: {line}. Повторим позже."
         print(f"{text}\n")
@@ -205,4 +222,4 @@ def run(path: str) -> None:
 
 
 if __name__ == "__main__":
-    run("schedule.json")
+    run(os.getenv("SCHEDULE_PATH", "schedule.json"))

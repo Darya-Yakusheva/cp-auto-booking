@@ -9,6 +9,7 @@ page does not open.
 
 import os
 import re
+from typing import Literal
 
 from dotenv import load_dotenv
 from playwright.sync_api import (
@@ -20,6 +21,8 @@ from playwright.sync_api import (
 )
 
 load_dotenv()
+
+BookingStatus = Literal["purchased", "no-seats", "missing", "unconfirmed"]
 
 
 def sign_in(page: Page) -> None:
@@ -569,7 +572,12 @@ def purchase_confirmed(page: Page) -> bool:
     return True
 
 
-def book(start_date: str, departure_station: str, arrival_station: str, departure: str) -> bool | None:
+def book(
+    start_date: str,
+    departure_station: str,
+    arrival_station: str,
+    departure: str,
+) -> tuple[BookingStatus, str]:
     """Run one purchase attempt in a hidden browser.
 
     Args:
@@ -579,9 +587,12 @@ def book(start_date: str, departure_station: str, arrival_station: str, departur
         departure: Departure time as HH:MM.
 
     Returns:
-        True when the success page shows Ver bilhetes. False when CP shows
-        the no-seat page or the ticket page does not appear. None when the
-        requested departure time is not in the results.
+        The outcome and a page address. The address is set only when
+        Confirmar was pressed and the success page did not open.
+        "purchased" means Ver bilhetes is visible. "no-seats" means CP
+        refused the purchase before payment. "missing" means the requested
+        time is not in the results. "unconfirmed" means Confirmar was
+        pressed and must not be pressed again for this departure.
     """
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
@@ -592,16 +603,22 @@ def book(start_date: str, departure_station: str, arrival_station: str, departur
             page.goto(search_url(start_date, departure_station, arrival_station), timeout=60_000)
             accept_cookies(page)
             if not select_departure(page, departure):
-                return None
+                return "missing", ""
             accept_terms_and_continue(page)
             if seats_unavailable(page):
-                return False
+                return "no-seats", ""
             apply_green_pass(page)
             if not select_best_seat(page):
-                return False
+                return "no-seats", ""
             proceed_to_payment(page)
             confirm_purchase(page)
-            return purchase_confirmed(page)
+            try:
+                confirmed = purchase_confirmed(page)
+            except Exception:
+                confirmed = False
+            if confirmed:
+                return "purchased", ""
+            return "unconfirmed", page.url
         finally:
             browser.close()
 
