@@ -20,6 +20,8 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from telegram_bot import notify
+
 load_dotenv()
 
 BookingStatus = Literal["purchased", "no-seats", "missing", "unconfirmed"]
@@ -349,10 +351,13 @@ def _save_seat(
     except PlaywrightTimeoutError:
         raise SystemExit("Место не выбралось.")
     label = page.locator("button.carriage-item[aria-selected='true']").get_attribute("aria-label") or ""
+    carriage = label.split(",")[0]
     direction = "По ходу поезда" if faces_forward else "Против хода поезда"
     place = "у окна" if by_window else "у прохода"
     socket = ", с розеткой" if has_socket else ""
-    print(f"Выбрано место {number}, {label}. {direction}, {place}{socket}.")
+    text = f"Выбрано место {number}, {carriage}. {direction}, {place}{socket}."
+    print(text)
+    notify(text)
     page.get_by_role("button", name="Guardar novos lugares").click()
     try:
         page.get_by_role("button", name="Alterar lugares").wait_for(timeout=20_000)
