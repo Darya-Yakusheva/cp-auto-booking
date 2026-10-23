@@ -6,9 +6,11 @@ in closed.json until that train has left, so a restart does not book it again.
 """
 
 import os
+import signal
 import time
 import traceback
 from datetime import datetime, timedelta
+from types import FrameType
 
 from dotenv import load_dotenv
 
@@ -133,6 +135,19 @@ def _close(
     retry_after.pop(departure, None)
 
 
+def _on_stop(signum: int, frame: FrameType | None) -> None:
+    """Turn a stop signal into KeyboardInterrupt.
+
+    Docker stop sends SIGTERM. Ctrl+C sends SIGINT. The default SIGTERM
+    action ends the process before a notice can be sent.
+
+    Args:
+        signum: Signal number, SIGINT or SIGTERM.
+        frame: Stack frame where the signal arrived.
+    """
+    raise KeyboardInterrupt
+
+
 def _pause(path: str, retry_after: dict[datetime, datetime], departure: datetime) -> None:
     """Set the next attempt for a departure that failed.
 
@@ -221,5 +236,28 @@ def run(path: str) -> None:
         _pause(path, retry_after, departure)
 
 
+def main() -> None:
+    """Run the scheduler until it is stopped or it fails.
+
+    A start notice is sent once. SIGINT and SIGTERM send a stop notice.
+    Any other failure sends a crash notice and is raised again, so Docker
+    can restart the container.
+    """
+    signal.signal(signal.SIGINT, _on_stop)
+    signal.signal(signal.SIGTERM, _on_stop)
+    _report("Скрипт запущен.")
+    try:
+        run(os.getenv("SCHEDULE_PATH", "schedule.json"))
+    except KeyboardInterrupt:
+        _report("Скрипт остановлен.")
+    except SystemExit as error:
+        _report(str(error) or "Скрипт остановлен.")
+        raise
+    except Exception:
+        traceback.print_exc()
+        _report("Скрипт упал.")
+        raise
+
+
 if __name__ == "__main__":
-    run(os.getenv("SCHEDULE_PATH", "schedule.json"))
+    main()

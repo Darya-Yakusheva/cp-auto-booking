@@ -14,9 +14,16 @@ env/
 venv/
 
 # Local files
+data/**
 local/**
 closed.json
 closed.json.tmp
 
 # Session files
 sessions/
+
+
+# Build-related files
+Dockerfile
+.dockerignore
+docker-compose.yml

@@ -19,6 +19,9 @@ load_dotenv()
 NOTICE_PAUSE = timedelta(hours=1)
 """timedelta: Shortest gap between repeated Telegram notices for one departure."""
 
+REQUEST_TIMEOUT = 5
+"""int: Seconds to wait for Telegram. Docker stops the process 10 seconds after SIGTERM."""
+
 _warned = False
 
 
@@ -46,7 +49,7 @@ def notify(text: str) -> None:
         data=body,
     )
     try:
-        urllib.request.urlopen(request, timeout=15)
+        urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT)
     except Exception:
         print("Не удалось отправить сообщение в Telegram.")
 

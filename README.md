@@ -29,7 +29,7 @@ SCHEDULE_PATH=schedule.json
 
 `CP_LOGIN` and `CP_PASSWORD` are the myCP email and password. `CP_CARD` is the transport card number entered under Informação adicional after selecting Passe Ferroviário Verde.
 
-`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are optional. When both are set, Telegram receives the next booking, the moment a first attempt starts, a successful purchase, a train missing from the timetable, a confirmation whose success page did not open, and at most one notice per hour when seats are unavailable or an attempt fails. The terminal still prints every step. Without the two values, messages stay in the terminal only.
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are optional. When both are set, Telegram receives a notice when the script starts, when it is stopped with Ctrl+C or `docker compose stop`, and when it crashes. It also receives the next booking, the moment a first attempt starts, a successful purchase, a train missing from the timetable, a confirmation whose success page did not open, and at most one notice per hour when seats are unavailable or an attempt fails. The terminal still prints every step. Without the two values, messages stay in the terminal only. A kill that does not let the process run any code, such as `docker kill`, sends no stop notice.
 
 `CLOSED_PATH` is optional. When it is omitted, closed departures are stored in `closed.json` next to the process. `SCHEDULE_PATH` is optional. When it is omitted, the schedule is read from `schedule.json`.
 
@@ -65,4 +65,21 @@ Booking starts 23 hours, 59 minutes, and 30 seconds before departure. A Monday 0
 
 `stop_minutes_before` ends retries for that departure. `check_interval_minutes` is the pause before the same departure is tried again. A different departure is not held behind that pause. A finished purchase, a departure that was not listed, and a confirmation whose success page did not open are written to the closed file until that train has left. Restarting the process keeps them. The weekly lines in `schedule.json` are never deleted.
 
-In Docker, mount that file on a volume and point `CLOSED_PATH` at the mounted path. A new container with an empty file can buy a ticket that was already bought.
+## Docker
+
+`Dockerfile` builds an image from the Playwright Python image `v1.64.0-noble`. Noble is Ubuntu 24.04 and includes Python 3.12, which the pinned packages require. The Playwright version matches `requirements.txt`, and the image already contains Chromium. The container command is `python run_schedule.py`. `.dockerignore` keeps `.env`, `.venv`, `local/`, and the root `closed.json` out of the image.
+
+`docker-compose.yml` runs one service. `restart: unless-stopped` starts it again after a crash or a server reboot, and leaves it stopped after `docker compose stop`. `docker compose start` runs the script again. No incoming ports are required.
+
+Compose sets `SCHEDULE_PATH=/app/schedule.json` and `CLOSED_PATH=/data/closed.json`. Those two values replace the paths in `.env`. The host file `schedule.json` is mounted read-only at `/app/schedule.json`. Closed departures are stored in `data/closed.json` on the host, mounted at `/data`. Docker creates the `data` directory on the first start. The script creates `closed.json` the first time it closes a departure. Copy an existing root `closed.json` to `data/closed.json` before that first start. An empty file lets the container buy a ticket that was already bought.
+
+From the project directory, with `.env` and `schedule.json` present:
+
+```bash
+docker compose up -d --build
+docker compose logs -f
+docker compose stop
+docker compose start
+```
+
+`docker compose up` without `-d` stays attached. Ctrl+C stops that run. After `-d`, stop the container with `docker compose stop`. The machine needs about 1 GB of free memory for Chromium.
