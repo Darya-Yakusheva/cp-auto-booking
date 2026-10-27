@@ -50,7 +50,7 @@ class Trip:
     stop_minutes_before: int
 
 
-def _parse_departure(value):
+def _parse_departure(value: str) -> time:
     """Turn a schedule clock time into a datetime.time.
 
     Args:
@@ -160,7 +160,7 @@ def opens_at(departure: datetime) -> datetime:
         departure: Train departure in Europe/Lisbon.
 
     Returns:
-        Exactly 24 hours before departure. A Monday train starts on Sunday
+        24 hours before departure. A Monday train starts on Sunday
         at the same clock time.
     """
     return departure - timedelta(hours=23, minutes=59, seconds=30)

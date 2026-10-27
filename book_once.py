@@ -56,7 +56,7 @@ def sign_in(page: Page) -> None:
     except PlaywrightError:
         page.goto("https://www.cp.pt/pt/mycp", timeout=60_000)
     if password_box.is_visible():
-        raise SystemExit("CP sign-in did not finish. The login form is still open.")
+        raise SystemExit("Вход в CP не завершился. Форма авторизации по-прежнему открыта.")
 
 
 def accept_cookies(page: Page) -> None:
@@ -284,6 +284,19 @@ def _advance(page: Page) -> None:
     page.get_by_role("button", name="Avançar", exact=True).last.click()
 
 
+def _carriage_number(carriage: Locator) -> str:
+    """Return the carriage name from its aria-label.
+
+    Args:
+        carriage: Carriage option or the selected carriage button.
+
+    Returns:
+        The label text before the first comma, such as Carruagem 24.
+    """
+    label = carriage.get_attribute("aria-label") or ""
+    return label.split(",")[0]
+
+
 def _open_carriage(page: Page, carriage: Locator) -> None:
     """Show one carriage on the seat map.
 
@@ -296,8 +309,7 @@ def _open_carriage(page: Page, carriage: Locator) -> None:
     """
     if carriage.get_attribute("aria-selected") == "true":
         return
-    label = carriage.get_attribute("aria-label") or ""
-    number = label.split(",")[0]
+    number = _carriage_number(carriage)
     carriage.click()
     page.get_by_role(
         "option",
@@ -322,21 +334,71 @@ def _seat_number(seat: Locator) -> str:
     return match.group(1)
 
 
+def _by_window(page: Page, seat: Locator) -> bool:
+    """Return whether a seat sits in an outer row.
+
+    Args:
+        page: Purchase page showing the open carriage.
+        seat: Seat button on that carriage.
+
+    Returns:
+        True when the seat number is found in the first or last row.
+    """
+    number = _seat_number(seat)
+    if not number:
+        return False
+    for row in _window_rows(page):
+        match = row.locator("button.seat").filter(
+            has=page.locator(".seat-number", has_text=re.compile(rf"^{re.escape(number)}$"))
+        )
+        if match.count() > 0:
+            return True
+    return False
+
+
+def _seat_text(
+    number: str,
+    carriage: str,
+    by_window: bool,
+    faces_forward: bool,
+    has_socket: bool,
+) -> str:
+    """Build the seat description shared by booking notices.
+
+    Args:
+        number: Seat number printed on the button.
+        carriage: Carriage label before the first comma, such as Carruagem 24.
+            The notice shows the word вагон instead of Carruagem.
+        by_window: Whether this seat is in an outer row of the seat map.
+        faces_forward: Whether this seat faces the direction of travel.
+        has_socket: Whether this seat has an electric socket. A socket is at
+            the window by design, so the text calls it a window seat.
+
+    Returns:
+        Seat number, carriage, direction, window or aisle, and socket.
+    """
+    direction = "По ходу поезда" if faces_forward else "Против хода поезда"
+    place = "у окна" if by_window or has_socket else "у прохода"
+    socket = ", с розеткой" if has_socket else ""
+    shown = carriage.replace("Carruagem", "вагон", 1)
+    return f"{number}, {shown}. {direction}, {place}{socket}"
+
+
 def _save_seat(
     page: Page,
     seat: Locator,
+    by_window: bool,
     faces_forward: bool,
     has_socket: bool,
-    by_window: bool,
 ) -> None:
     """Select one seat and save the change.
 
     Args:
         page: Seat map in edit mode.
         seat: Enabled free seat button to select.
+        by_window: Whether this seat is in an outer row of the seat map.
         faces_forward: Whether this seat faces the direction of travel.
         has_socket: Whether this seat has an electric socket.
-        by_window: Whether this seat is in an outer row of the seat map.
 
     Raises:
         SystemExit: The seat does not become selected or the save does not finish.
@@ -350,12 +412,8 @@ def _save_seat(
         ).first.wait_for(timeout=10_000)
     except PlaywrightTimeoutError:
         raise SystemExit("Место не выбралось.")
-    label = page.locator("button.carriage-item[aria-selected='true']").get_attribute("aria-label") or ""
-    carriage = label.split(",")[0]
-    direction = "По ходу поезда" if faces_forward else "Против хода поезда"
-    place = "у окна" if by_window else "у прохода"
-    socket = ", с розеткой" if has_socket else ""
-    text = f"Выбрано место {number}, {carriage}. {direction}, {place}{socket}."
+    carriage = _carriage_number(page.locator("button.carriage-item[aria-selected='true']"))
+    text = f"Выбрано место {_seat_text(number, carriage, by_window, faces_forward, has_socket)}."
     print(text)
     notify(text)
     page.get_by_role("button", name="Guardar novos lugares").click()
@@ -382,7 +440,7 @@ def _train_is_full(page: Page) -> bool:
     return True
 
 
-def _seat_choice(page: Page, seat: Locator) -> tuple[int, str, bool]:
+def _seat_choice(page: Page, seat: Locator) -> tuple[int, str, bool, bool, bool]:
     """Rank a seat against the booking preference list.
 
     Args:
@@ -390,25 +448,20 @@ def _seat_choice(page: Page, seat: Locator) -> tuple[int, str, bool]:
         seat: Seat button already present on the open carriage.
 
     Returns:
-        Index in SEAT_PREFERENCES, place name, and whether the seat faces
-        forward. A socket is its own place and is not ranked as a window.
+        Index in SEAT_PREFERENCES, place name, then window, direction, and
+        socket. A socket is its own place and is not ranked as a window.
     """
+    by_window = _by_window(page, seat)
     faces_forward = _seats(page, "active", forward_only=True).count() > 0
-    if seat.locator(".accessibility-power").count() > 0:
+    has_socket = seat.locator(".accessibility-power").count() > 0
+    if has_socket:
         place = "socket"
+    elif by_window:
+        place = "window"
     else:
         place = "aisle"
-        number = _seat_number(seat)
-        if number:
-            for row in _window_rows(page):
-                match = row.locator("button.seat").filter(
-                    has=page.locator(".seat-number", has_text=re.compile(rf"^{re.escape(number)}$"))
-                )
-                if match.count() > 0:
-                    place = "window"
-                    break
     choice = (place, faces_forward)
-    return SEAT_PREFERENCES.index(choice), place, faces_forward
+    return SEAT_PREFERENCES.index(choice), place, by_window, faces_forward, has_socket
 
 
 def _open_named_carriage(page: Page, carriages: Locator, name: str) -> None:
@@ -423,8 +476,7 @@ def _open_named_carriage(page: Page, carriages: Locator, name: str) -> None:
         SystemExit: No enabled carriage has this name.
     """
     for index in range(carriages.count()):
-        label = carriages.nth(index).get_attribute("aria-label") or ""
-        if label.split(",")[0] == name:
+        if _carriage_number(carriages.nth(index)) == name:
             _open_carriage(page, carriages.nth(index))
             return
     raise SystemExit(f"Вагон {name} не найден.")
@@ -474,10 +526,12 @@ def select_best_seat(page: Page) -> bool:
         page: Purchase page showing the carriage seat map.
 
     Returns:
-        False when seat editing found no free seat. The caller retries later.
+        False when the seat chosen for saving is not free. The caller
+        reports that no seats are available and retries later.
 
     Raises:
-        SystemExit: The chosen seat does not become selected or saved.
+        SystemExit: The named carriage is missing, or the seat click or
+            save does not finish.
     """
     page.locator(
         ".seating-map__attribute-direction img[alt='arrow-direction']"
@@ -485,17 +539,31 @@ def select_best_seat(page: Page) -> bool:
     active = page.locator("button.seat.seat--active:not(.clean-seat)")
     active.first.wait_for(timeout=20_000)
     if _train_is_full(page):
-        number = _seat_number(active.first)
-        print(f"Свободно было только одно место, {number}. Оно подтверждено.")
+        seat = active.first
+        number = _seat_number(seat)
+        carriage = _carriage_number(page.locator("button.carriage-item[aria-selected='true']"))
+        rank, place, by_window, faces_forward, has_socket = _seat_choice(page, seat)
+        details = _seat_text(number, carriage, by_window, faces_forward, has_socket)
+        text = f"Свободно было только одно место, {details}. Оно подтверждено."
+        print(text)
+        notify(text)
         _advance(page)
         return True
     assigned = active.first
     assigned_number = _seat_number(assigned)
-    assigned_label = page.locator("button.carriage-item[aria-selected='true']").get_attribute("aria-label") or ""
-    assigned_carriage = assigned_label.split(",")[0]
-    rank, place, faces_forward = _seat_choice(page, assigned)
+    assigned_carriage = _carriage_number(page.locator("button.carriage-item[aria-selected='true']"))
+    rank, place, by_window, faces_forward, has_socket = _seat_choice(page, assigned)
     if rank == 0:
-        print(f"Место {assigned_number}, {assigned_label}. Уже с розеткой и по ходу поезда.")
+        details = _seat_text(
+            assigned_number,
+            assigned_carriage,
+            by_window,
+            faces_forward,
+            has_socket,
+        )
+        text = f"Выбрано место {details}."
+        print(text)
+        notify(text)
         _advance(page)
         return True
     best_rank = rank
@@ -506,7 +574,7 @@ def select_best_seat(page: Page) -> bool:
     for index in range(carriages.count()):
         carriage = carriages.nth(index)
         _open_carriage(page, carriage)
-        carriage_name = (carriage.get_attribute("aria-label") or "").split(",")[0]
+        carriage_name = _carriage_number(carriage)
         for preference_rank, (preference_place, forward_only) in enumerate(SEAT_PREFERENCES):
             if preference_rank >= best_rank:
                 break
@@ -522,8 +590,11 @@ def select_best_seat(page: Page) -> bool:
     _open_named_carriage(page, carriages, carriage_name)
     seat = _free_seat(page, place, forward_only, number)
     if seat is None:
-        raise SystemExit("Место не выбралось.")
-    _save_seat(page, seat, forward_only, place == "socket", place != "aisle")
+        return False
+    by_window = _by_window(page, seat)
+    faces_forward = forward_only
+    has_socket = seat.locator(".accessibility-power").count() > 0
+    _save_seat(page, seat, by_window, faces_forward, has_socket)
     _advance(page)
     return True
 
@@ -595,7 +666,8 @@ def book(
         The outcome and a page address. The address is set only when
         Confirmar was pressed and the success page did not open.
         "purchased" means Ver bilhetes is visible. "no-seats" means CP
-        refused the purchase before payment. "missing" means the requested
+        refused the purchase before payment, or the seat editor found no
+        free seat. "missing" means the requested
         time is not in the results. "unconfirmed" means Confirmar was
         pressed and must not be pressed again for this departure.
     """

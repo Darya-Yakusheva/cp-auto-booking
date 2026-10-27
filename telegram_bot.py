@@ -1,8 +1,9 @@
 """
 Send booking notices to Telegram.
 
-The bot token and chat id come from the environment. load_dotenv reads the
+The bot token and chat ids come from the environment. load_dotenv reads the
 project .env file into that environment. os.getenv then reads one variable.
+The same notice goes to the user chat and, when set, to the admin chat.
 """
 
 import os
@@ -26,15 +27,16 @@ _warned = False
 
 
 def notify(text: str) -> None:
-    """Send one Telegram message when the bot is configured.
+    """Send one Telegram message to the user and to the admin.
 
     Args:
         text: Message body. Secrets are not included.
     """
     global _warned
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
-    if not token or not chat_id:
+    user = os.getenv("TELEGRAM_CHAT_ID", "")
+    admin = os.getenv("ADMIN_TELEGRAM_CHAT_ID", "")
+    if not token or not user:
         if not _warned:
             print(
                 "Telegram не настроен, сообщения только в терминале.\n"
@@ -43,15 +45,17 @@ def notify(text: str) -> None:
             )
             _warned = True
         return
-    body = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
-    request = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        data=body,
-    )
-    try:
-        urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT)
-    except Exception:
-        print("Не удалось отправить сообщение в Telegram.")
+    chat_ids = {chat_id for chat_id in (user, admin) if chat_id}
+    for chat_id in chat_ids:
+        body = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
+        request = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=body,
+        )
+        try:
+            urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT)
+        except Exception:
+            print("Не удалось отправить сообщение в Telegram.")
 
 
 def notify_hourly(

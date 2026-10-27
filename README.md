@@ -23,13 +23,14 @@ CP_PASSWORD=
 CP_CARD=
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
+ADMIN_TELEGRAM_CHAT_ID=
 CLOSED_PATH=closed.json
 SCHEDULE_PATH=schedule.json
 ```
 
 `CP_LOGIN` and `CP_PASSWORD` are the myCP email and password. `CP_CARD` is the transport card number entered under Informação adicional after selecting Passe Ferroviário Verde.
 
-`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are optional. When both are set, Telegram receives a notice when the script starts, when it is stopped with Ctrl+C or `docker compose stop`, and when it crashes. It also receives the next booking, the moment a first attempt starts, a successful purchase, a train missing from the timetable, a confirmation whose success page did not open, and at most one notice per hour when seats are unavailable or an attempt fails. The terminal still prints every step. Without the two values, messages stay in the terminal only. A kill that does not let the process run any code, such as `docker kill`, sends no stop notice.
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are optional. When both are set, Telegram receives a notice when the script starts, when it is stopped with Ctrl+C or `docker compose stop`, and when it crashes. It also receives the next booking, the moment a first attempt starts, a successful purchase, a train missing from the timetable, a confirmation whose success page did not open, the chosen seat, and at most one notice per hour when seats are unavailable or an attempt fails. `ADMIN_TELEGRAM_CHAT_ID` is optional. When it is set, the admin chat receives every notice as well. The terminal still prints every step. Without the token and the user chat id, messages stay in the terminal only. A kill that does not let the process run any code, such as `docker kill`, sends no stop notice.
 
 `CLOSED_PATH` is optional. When it is omitted, closed departures are stored in `closed.json` next to the process. `SCHEDULE_PATH` is optional. When it is omitted, the schedule is read from `schedule.json`.
 
@@ -51,7 +52,7 @@ The script signs in, accepts cookies, selects the requested train, accepts the s
 - If that seat already has a socket and faces the direction of travel, the script keeps it without opening the seat editor.
 - Otherwise the assigned seat is remembered. Carriages that are not 100% full are opened once, and the seat is replaced only by a better one. The order is: a socket facing forward, a socket facing backward, a window seat facing forward, a window seat facing backward, an aisle seat facing forward, then any remaining aisle seat. Window seats are the first and last rows of the map. A socket is the power mark on the seat. Wheelchair and bicycle seats are skipped.
 - If nothing better is free, the remembered seat is selected again and saved.
-- If editing finds no free seat, the attempt stops and the departure is retried after the pause.
+- If editing finds no free seat, that departure is reported as having no seats and waits `check_interval_minutes`.
 - `Confirmar` is pressed once. If the payable total is shown and is not `0,00 €`, it is not pressed.
 - A purchase counts only when the page address contains `sucesso-bilhetes` and the text "ver bilhetes" is visible. The script does not open the tickets. If Confirmar was pressed and that page is not recognized, the departure is closed as `unconfirmed` and is not retried. The notice includes the page address. Delete that line from the closed file only after checking that CP did not issue the ticket.
 

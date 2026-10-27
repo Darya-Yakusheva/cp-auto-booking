@@ -227,7 +227,7 @@ def run(path: str) -> None:
             _report(
                 f"Confirmar нажат, страница успеха не открылась: {line}.\n"
                 f"{detail}\n"
-                "Повторa не будет."
+                "Повтора не будет."
             )
             continue
         text = f"Мест нет: {line}. Повторим позже."
