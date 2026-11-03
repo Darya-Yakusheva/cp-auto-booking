@@ -49,8 +49,8 @@ The script signs in, accepts cookies, selects the requested train, accepts the s
 - If the results list is open and the requested time is not in it, that departure is closed as `missing` and is not tried again until the train has left.
 - If CP opens the no-seat page, that departure waits `check_interval_minutes`. Another trip whose sale opens during the wait is booked first.
 - If every carriage is 100% full, the script keeps the assigned seat.
-- If that seat already has a socket and faces the direction of travel, the script keeps it without opening the seat editor.
-- Otherwise the assigned seat is remembered. Carriages that are not 100% full are opened once, and the seat is replaced only by a better one. The order is: a socket facing forward, a socket facing backward, a window seat facing forward, a window seat facing backward, an aisle seat facing forward, then any remaining aisle seat. Window seats are the first and last rows of the map. A socket is the power mark on the seat. Wheelchair and bicycle seats are skipped.
+- If that seat already has a socket, faces the direction of travel, and does not face another passenger, the script keeps it without opening the seat editor.
+- Otherwise the assigned seat is remembered. Carriages that are not 100% full are opened once, and the seat is replaced only by a better one. A seat that faces another passenger ranks below every seat that does not. Within each group the order is a socket facing forward, a socket facing backward, a window seat facing forward, a window seat facing backward, an aisle seat facing forward, then an aisle seat facing backward. Window seats are the first and last rows of the map. A socket is the power mark on the seat. Wheelchair and bicycle seats are skipped.
 - If nothing better is free, the remembered seat is selected again and saved.
 - If editing finds no free seat, that departure is reported as having no seats and waits `check_interval_minutes`.
 - `Confirmar` is pressed once. If the payable total is shown and is not `0,00 €`, it is not pressed.

@@ -2,14 +2,14 @@
 Book one CP train through the seat map.
 
 This script signs in, selects the requested departure, applies the Passe
-Ferroviário Verde, and prefers a window seat with a socket. It confirms
-the purchase only when the total is €0.00 and stops when the purchase
-page does not open.
+Ferroviário Verde, and prefers a forward seat with a socket that does not
+face another passenger. It confirms the purchase only when the total is
+€0.00 and stops when the purchase page does not open.
 """
 
 import os
 import re
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from dotenv import load_dotenv
 from playwright.sync_api import (
@@ -177,22 +177,6 @@ def apply_green_pass(page: Page) -> None:
     page.get_by_role("button", name="Avançar", exact=True).click()
 
 
-SEAT_PREFERENCES: tuple[tuple[str, bool], ...] = (
-    ("socket", True),
-    ("socket", False),
-    ("window", True),
-    ("window", False),
-    ("aisle", True),
-    ("aisle", False),
-)
-"""tuple[tuple[str, bool], ...]: Seat ranks, best first.
-
-Each item is a place ("socket", "window", or "aisle") and whether the seat
-faces the direction of travel (True/False).
-Search and the assigned seat use this order, best first.
-"""
-
-
 def _window_rows(page: Page) -> list[Locator]:
     """Return the outer seat rows, which sit beside the windows.
 
@@ -212,67 +196,22 @@ def _window_rows(page: Page) -> list[Locator]:
     return [rows.nth(0), rows.nth(count - 1)]
 
 
-def _seat_scopes(page: Page, place: str) -> list[Locator]:
-    """Return the seat rows for one step of the search.
-
-    Socket seats are looked up in every row. Window seats use the outer
-    rows. Aisle seats are the rows between them.
-
-    Args:
-        page: Purchase page showing the open carriage.
-        place: Search step, one of "socket", "window", or "aisle".
-
-    Returns:
-        Rows to scan for this step. A socket search with no rows, or an
-        aisle search without a separate aisle, uses the whole seat map.
-    """
-    if place == "window":
-        return _window_rows(page)
-    rows = page.locator(".scroll-container > .scroll-row")
-    count = rows.count()
-    if count == 0 or (place == "aisle" and count <= 2):
-        return [page.locator(".scroll-container")]
-    if place == "socket":
-        return [rows.nth(index) for index in range(count)]
-    return [rows.nth(index) for index in range(1, count - 1)]
-
-
-def _seats(
-    page: Page,
-    state: str,
-    forward_only: bool,
-    enabled_only: bool = False,
-    socket_only: bool = False,
-    root: Locator | None = None,
-) -> Locator:
-    """Return seat buttons in one part of the open carriage.
+def _seats(page: Page, state: str, enabled_only: bool = False) -> Locator:
+    """Return seat buttons in the open carriage.
 
     Args:
         page: Purchase page showing the carriage seat map.
         state: Seat state class suffix, such as free or active.
-        forward_only: Whether the seat must face the direction of travel.
         enabled_only: Whether disabled seat buttons are excluded.
-        socket_only: Whether the seat must contain an electric socket.
-        root: Seat row to search. The whole page is used when omitted.
 
     Returns:
-        Locator for the matching seat buttons. A reversed arrow needs
-        seat--inverted. A socket is the accessibility-power mark inside the button.
+        Locator for the matching seat buttons. Wheelchair and bicycle
+        seats are excluded.
     """
-    scope = page if root is None else root
-    facing = ""
-    if forward_only:
-        style = page.locator(
-            ".seating-map__attribute-direction img[alt='arrow-direction']"
-        ).first.get_attribute("style") or ""
-        facing = ".seat--inverted" if "rotate(180deg)" in style.replace(" ", "") else ":not(.seat--inverted)"
     enabled = ":not([disabled])" if enabled_only else ""
-    seats = scope.locator(f"button.seat.seat--{state}{facing}{enabled}:not(.clean-seat)").filter(
-        has_not=scope.locator(".accessibility-wheelchair, .accessibility-bicycle")
+    return page.locator(f"button.seat.seat--{state}{enabled}:not(.clean-seat)").filter(
+        has_not=page.locator(".accessibility-wheelchair, .accessibility-bicycle")
     )
-    if socket_only:
-        seats = seats.filter(has=scope.locator(".accessibility-power"))
-    return seats
 
 
 def _advance(page: Page) -> None:
@@ -284,8 +223,8 @@ def _advance(page: Page) -> None:
     page.get_by_role("button", name="Avançar", exact=True).last.click()
 
 
-def _carriage_number(carriage: Locator) -> str:
-    """Return the carriage name from its aria-label.
+def _carriage_label(carriage: Locator) -> str:
+    """Return the carriage label from its aria-label.
 
     Args:
         carriage: Carriage option or the selected carriage button.
@@ -309,11 +248,11 @@ def _open_carriage(page: Page, carriage: Locator) -> None:
     """
     if carriage.get_attribute("aria-selected") == "true":
         return
-    number = _carriage_number(carriage)
+    label = _carriage_label(carriage)
     carriage.click()
     page.get_by_role(
         "option",
-        name=re.compile(rf"^{re.escape(number)},"),
+        name=re.compile(rf"^{re.escape(label)},"),
         selected=True,
     ).wait_for(timeout=10_000)
 
@@ -356,49 +295,134 @@ def _by_window(page: Page, seat: Locator) -> bool:
     return False
 
 
-def _seat_text(
-    number: str,
-    carriage: str,
-    by_window: bool,
-    faces_forward: bool,
-    has_socket: bool,
-) -> str:
+def _faces_other(seat: Locator) -> bool:
+    """Return True when this seat looks directly at the passenger opposite it.
+
+    Args:
+        seat: Seat button on the open carriage.
+
+    Returns:
+        True when the neighbor in front has the opposite facing class.
+        A seat that looks at the back of the next seat returns False.
+    """
+    row = seat.locator("xpath=ancestor::*[contains(@class, 'scroll-row')]")
+    seats = row.locator("button.seat:not(.seat--space):not(.clean-seat)")
+    numbers = [_seat_number(seats.nth(i)) for i in range(seats.count())]
+    index = numbers.index(_seat_number(seat))
+    facing = "seat--inverted" in (seat.get_attribute("class") or "")
+    side = index - 1 if facing else index + 1
+    if side not in range(len(numbers)):
+        return False
+    neighbor = seats.nth(side)
+    neighbor_facing = "seat--inverted" in (neighbor.get_attribute("class") or "")
+    return neighbor_facing != facing
+
+
+def _forward_is_inverted(page: Page) -> bool:
+    """Return whether forward seats use the inverted class in this carriage.
+
+    Args:
+        page: Purchase page showing the open carriage.
+
+    Returns:
+        True when the direction arrow is rotated 180 degrees.
+    """
+    style = page.locator(
+        ".seating-map__attribute-direction img[alt='arrow-direction']"
+    ).first.get_attribute("style") or ""
+    return "rotate(180deg)" in style.replace(" ", "")
+
+
+def _faces_forward(seat: Locator, forward_is_inverted: bool) -> bool:
+    """Return whether this seat faces the direction of travel.
+
+    Args:
+        seat: Seat button on the open carriage.
+        forward_is_inverted: Whether forward seats use the inverted class
+            in this carriage.
+
+    Returns:
+        True when the seat's facing class matches that direction.
+    """
+    inverted = "seat--inverted" in (seat.get_attribute("class") or "")
+    return inverted == forward_is_inverted
+
+
+SeatPlace = Literal["socket", "window", "aisle"]
+SeatRank = tuple[int, int, int]
+
+BEST_RANK: SeatRank = (0, 0, 0)
+"""SeatRank: Forward socket that does not face another passenger."""
+
+
+class SeatChoice(NamedTuple):
+    """Rank of one seat and the facts used in the booking notice."""
+
+    rank: SeatRank
+    by_window: bool
+    faces_forward: bool
+    has_socket: bool
+
+
+PLACES: tuple[SeatPlace, ...] = ("socket", "window", "aisle")
+"""tuple[SeatPlace, ...]: Seat places from best to worst."""
+
+
+def _rank(place: SeatPlace, faces_forward: bool, faces_other: bool) -> SeatRank:
+    """Return a rank where a smaller tuple is a better seat.
+
+    Args:
+        place: Socket, window, or aisle. A socket is its own place.
+        faces_forward: Whether the seat faces the direction of travel.
+        faces_other: Whether the seat looks directly at another passenger.
+
+    Returns:
+        Three numbers: facing another passenger, place, then direction.
+        A seat that faces another passenger ranks below every seat that
+        does not. BEST_RANK is a forward socket that faces nobody.
+    """
+    return (int(faces_other), PLACES.index(place), int(not faces_forward))
+
+
+def _seat_text(number: str, carriage: str, choice: SeatChoice) -> str:
     """Build the seat description shared by booking notices.
 
     Args:
         number: Seat number printed on the button.
         carriage: Carriage label before the first comma, such as Carruagem 24.
             The notice shows the word вагон instead of Carruagem.
-        by_window: Whether this seat is in an outer row of the seat map.
-        faces_forward: Whether this seat faces the direction of travel.
-        has_socket: Whether this seat has an electric socket. A socket is at
+        choice: Direction, window, and socket for this seat. A socket is at
             the window by design, so the text calls it a window seat.
 
     Returns:
         Seat number, carriage, direction, window or aisle, and socket.
     """
-    direction = "По ходу поезда" if faces_forward else "Против хода поезда"
-    place = "у окна" if by_window or has_socket else "у прохода"
-    socket = ", с розеткой" if has_socket else ""
+    direction = "По ходу поезда" if choice.faces_forward else "Против хода поезда"
+    place = "у окна" if choice.by_window or choice.has_socket else "у прохода"
+    socket = ", с розеткой" if choice.has_socket else ""
     shown = carriage.replace("Carruagem", "вагон", 1)
     return f"{number}, {shown}. {direction}, {place}{socket}"
 
 
-def _save_seat(
-    page: Page,
-    seat: Locator,
-    by_window: bool,
-    faces_forward: bool,
-    has_socket: bool,
-) -> None:
+def _selected_carriage(page: Page) -> Locator:
+    """Return the carriage button that is open on the seat map.
+
+    Args:
+        page: Purchase page showing the carriage list.
+
+    Returns:
+        The carriage option marked as selected.
+    """
+    return page.locator("button.carriage-item[aria-selected='true']")
+
+
+def _save_seat(page: Page, seat: Locator, choice: SeatChoice) -> None:
     """Select one seat and save the change.
 
     Args:
         page: Seat map in edit mode.
         seat: Enabled free seat button to select.
-        by_window: Whether this seat is in an outer row of the seat map.
-        faces_forward: Whether this seat faces the direction of travel.
-        has_socket: Whether this seat has an electric socket.
+        choice: Direction, window, and socket shown in the booking notice.
 
     Raises:
         SystemExit: The seat does not become selected or the save does not finish.
@@ -412,8 +436,8 @@ def _save_seat(
         ).first.wait_for(timeout=10_000)
     except PlaywrightTimeoutError:
         raise SystemExit("Место не выбралось.")
-    carriage = _carriage_number(page.locator("button.carriage-item[aria-selected='true']"))
-    text = f"Выбрано место {_seat_text(number, carriage, by_window, faces_forward, has_socket)}."
+    carriage = _carriage_label(_selected_carriage(page))
+    text = f"Выбрано место {_seat_text(number, carriage, choice)}."
     print(text)
     notify(text)
     page.get_by_role("button", name="Guardar novos lugares").click()
@@ -440,19 +464,21 @@ def _train_is_full(page: Page) -> bool:
     return True
 
 
-def _seat_choice(page: Page, seat: Locator) -> tuple[int, str, bool, bool, bool]:
-    """Rank a seat against the booking preference list.
+def _seat_choice(page: Page, seat: Locator, forward_is_inverted: bool) -> SeatChoice:
+    """Rank a seat and describe where it faces.
 
     Args:
         page: Purchase page showing the carriage seat map.
         seat: Seat button already present on the open carriage.
+        forward_is_inverted: Whether forward seats use the inverted class
+            in this carriage.
 
     Returns:
-        Index in SEAT_PREFERENCES, place name, then window, direction, and
-        socket. A socket is its own place and is not ranked as a window.
+        Rank and the facts used in the booking notice. A smaller rank is
+        better. A socket is its own place and is not ranked as a window.
     """
     by_window = _by_window(page, seat)
-    faces_forward = _seats(page, "active", forward_only=True).count() > 0
+    faces_forward = _faces_forward(seat, forward_is_inverted)
     has_socket = seat.locator(".accessibility-power").count() > 0
     if has_socket:
         place = "socket"
@@ -460,8 +486,8 @@ def _seat_choice(page: Page, seat: Locator) -> tuple[int, str, bool, bool, bool]
         place = "window"
     else:
         place = "aisle"
-    choice = (place, faces_forward)
-    return SEAT_PREFERENCES.index(choice), place, by_window, faces_forward, has_socket
+    rank = _rank(place, faces_forward, _faces_other(seat))
+    return SeatChoice(rank, by_window, faces_forward, has_socket)
 
 
 def _open_named_carriage(page: Page, carriages: Locator, name: str) -> None:
@@ -476,51 +502,38 @@ def _open_named_carriage(page: Page, carriages: Locator, name: str) -> None:
         SystemExit: No enabled carriage has this name.
     """
     for index in range(carriages.count()):
-        if _carriage_number(carriages.nth(index)) == name:
+        if _carriage_label(carriages.nth(index)) == name:
             _open_carriage(page, carriages.nth(index))
             return
     raise SystemExit(f"Вагон {name} не найден.")
 
 
-def _free_seat(page: Page, place: str, forward_only: bool, number: str | None = None) -> Locator | None:
-    """Return the first free seat that matches one search step.
+def _free_seat(page: Page, number: str) -> Locator | None:
+    """Return the free enabled seat with this number.
 
     Args:
         page: Purchase page showing one open carriage.
-        place: Search step, one of "socket", "window", or "aisle".
-        forward_only: Whether the seat must face the direction of travel.
-        number: Printed seat number to require. Any matching seat is
-            returned when omitted.
+        number: Printed seat number to require.
 
     Returns:
-        The first matching seat button, or None when this carriage has none.
+        The matching seat button, or None when that seat is not free.
     """
-    for scope in _seat_scopes(page, place):
-        seats = _seats(
-            page,
-            "free",
-            forward_only,
-            enabled_only=True,
-            socket_only=place == "socket",
-            root=scope,
-        )
-        if number is not None:
-            seats = seats.filter(
-                has=page.locator(".seat-number", has_text=re.compile(rf"^{re.escape(number)}$"))
-            )
-        if seats.count() > 0:
-            return seats.first
-    return None
+    seats = _seats(page, "free", enabled_only=True).filter(
+        has=page.locator(".seat-number", has_text=re.compile(rf"^{re.escape(number)}$"))
+    )
+    if seats.count() == 0:
+        return None
+    return seats.first
 
 
 def select_best_seat(page: Page) -> bool:
     """Choose the best available seat, then continue.
 
     A train whose every carriage is 100% full keeps the assigned seat.
-    A socket facing forward is confirmed without editing. Any other
-    assigned seat is remembered and replaced only by a better one. Each
-    open carriage is visited once, and later carriages are checked only
-    for a seat that outranks the one already remembered.
+    A forward socket that does not face another passenger is confirmed
+    without editing. Any other assigned seat is remembered and replaced
+    only by a better rank. Each carriage is opened once. The search stops
+    when that best socket is found.
 
     Args:
         page: Purchase page showing the carriage seat map.
@@ -538,12 +551,13 @@ def select_best_seat(page: Page) -> bool:
     ).first.wait_for(timeout=20_000)
     active = page.locator("button.seat.seat--active:not(.clean-seat)")
     active.first.wait_for(timeout=20_000)
+    forward_is_inverted = _forward_is_inverted(page)
     if _train_is_full(page):
         seat = active.first
         number = _seat_number(seat)
-        carriage = _carriage_number(page.locator("button.carriage-item[aria-selected='true']"))
-        rank, place, by_window, faces_forward, has_socket = _seat_choice(page, seat)
-        details = _seat_text(number, carriage, by_window, faces_forward, has_socket)
+        carriage = _carriage_label(_selected_carriage(page))
+        choice = _seat_choice(page, seat, forward_is_inverted)
+        details = _seat_text(number, carriage, choice)
         text = f"Свободно было только одно место, {details}. Оно подтверждено."
         print(text)
         notify(text)
@@ -551,50 +565,44 @@ def select_best_seat(page: Page) -> bool:
         return True
     assigned = active.first
     assigned_number = _seat_number(assigned)
-    assigned_carriage = _carriage_number(page.locator("button.carriage-item[aria-selected='true']"))
-    rank, place, by_window, faces_forward, has_socket = _seat_choice(page, assigned)
-    if rank == 0:
-        details = _seat_text(
-            assigned_number,
-            assigned_carriage,
-            by_window,
-            faces_forward,
-            has_socket,
-        )
+    assigned_carriage = _carriage_label(_selected_carriage(page))
+    choice = _seat_choice(page, assigned, forward_is_inverted)
+    if choice.rank == BEST_RANK:
+        details = _seat_text(assigned_number, assigned_carriage, choice)
         text = f"Выбрано место {details}."
         print(text)
         notify(text)
         _advance(page)
         return True
-    best_rank = rank
-    best = (assigned_carriage, assigned_number, place, faces_forward)
+    best_rank = choice.rank
+    best = (assigned_carriage, assigned_number)
     page.get_by_role("button", name="Alterar lugares").click()
     page.get_by_role("button", name="Guardar novos lugares").wait_for(timeout=15_000)
     carriages = page.get_by_role("listbox").get_by_role("option", disabled=False)
     for index in range(carriages.count()):
         carriage = carriages.nth(index)
         _open_carriage(page, carriage)
-        carriage_name = _carriage_number(carriage)
-        for preference_rank, (preference_place, forward_only) in enumerate(SEAT_PREFERENCES):
-            if preference_rank >= best_rank:
-                break
-            seat = _free_seat(page, preference_place, forward_only)
-            if seat is None:
+        carriage_name = _carriage_label(carriage)
+        forward_is_inverted = _forward_is_inverted(page)
+        seats = _seats(page, "free", enabled_only=True)
+        for seat_index in range(seats.count()):
+            seat = seats.nth(seat_index)
+            seat_rank = _seat_choice(page, seat, forward_is_inverted).rank
+            if seat_rank >= best_rank:
                 continue
-            best = (carriage_name, _seat_number(seat), preference_place, forward_only)
-            best_rank = preference_rank
+            best = (carriage_name, _seat_number(seat))
+            best_rank = seat_rank
+            if best_rank == BEST_RANK:
+                break
+        if best_rank == BEST_RANK:
             break
-        if best_rank == 0:
-            break
-    carriage_name, number, place, forward_only = best
+    carriage_name, number = best
     _open_named_carriage(page, carriages, carriage_name)
-    seat = _free_seat(page, place, forward_only, number)
+    seat = _free_seat(page, number)
     if seat is None:
         return False
-    by_window = _by_window(page, seat)
-    faces_forward = forward_only
-    has_socket = seat.locator(".accessibility-power").count() > 0
-    _save_seat(page, seat, by_window, faces_forward, has_socket)
+    choice = _seat_choice(page, seat, _forward_is_inverted(page))
+    _save_seat(page, seat, choice)
     _advance(page)
     return True
 
