@@ -7,6 +7,7 @@ in closed.json until that train has left, so a restart does not book it again.
 
 import os
 import signal
+import threading
 import time
 import traceback
 from datetime import datetime, timedelta
@@ -16,8 +17,8 @@ from dotenv import load_dotenv
 
 from book_once import book
 from closed import drop_past, load_closed, remember
-from telegram_bot import forget_notices, notify, notify_hourly
-from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, retry_delay, travel_date
+from telegram_bot import forget_notices, listen_schedule, notify, notify_hourly
+from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, regular_schedule, retry_delay, travel_date
 
 load_dotenv()
 
@@ -281,7 +282,13 @@ def main() -> None:
     """
     signal.signal(signal.SIGINT, _on_stop)
     signal.signal(signal.SIGTERM, _on_stop)
+    threading.Thread(
+        target=listen_schedule,
+        args=(os.getenv("SCHEDULE_PATH", "schedule.json"),),
+        daemon=True,
+    ).start()
     _report("Скрипт запущен.")
+    _report(regular_schedule(os.getenv("SCHEDULE_PATH", "schedule.json")))
     try:
         run(os.getenv("SCHEDULE_PATH", "schedule.json"))
     except KeyboardInterrupt:

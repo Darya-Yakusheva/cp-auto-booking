@@ -107,6 +107,33 @@ def load_trips(path: str) -> list[Trip]:
     return trips
 
 
+def regular_schedule(path: str) -> str:
+    """Return the weekly timetable as shown in Telegram.
+
+    Args:
+        path: Path to the schedule JSON file.
+
+    Returns:
+        One heading and one line for each direction. Days that share a
+        direction are written together, such as Пн, чт.
+
+    Raises:
+        KeyError: If a required schedule key, day name, or field inside a
+            present slot is missing.
+        ValueError: If a departure string is not HH:MM.
+        json.JSONDecodeError: If the file is not valid JSON.
+    """
+    weekday_names = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+    lines = ["Постоянное расписание: "]
+    groups: dict[tuple[str, str, time], list[int]] = {}
+    for trip in load_trips(path):
+        groups.setdefault((trip.origin, trip.destination, trip.departure), []).append(trip.weekday)
+    for (origin, destination, departure_time), weekdays in groups.items():
+        days = ", ".join(weekday_names[weekday] for weekday in weekdays)
+        lines.append(f"{days[0].upper()}{days[1:]}. {origin} → {destination}, {departure_time:%H:%M}")
+    return "\n".join(lines)
+
+
 def retry_delay(path: str) -> timedelta:
     """Return how long a failed departure waits before another attempt.
 
