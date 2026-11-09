@@ -16,9 +16,9 @@ from types import FrameType
 from dotenv import load_dotenv
 
 from book_once import book
-from closed import drop_past, load_closed, remember
+from closed import clear_closed_wake, drop_past, load_closed, remember, wait_closed_wake
 from telegram_bot import forget_notices, listen_schedule, notify, notify_hourly
-from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, regular_schedule, retry_delay, travel_date
+from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, retry_delay, schedule_notice, travel_date
 
 load_dotenv()
 
@@ -34,6 +34,76 @@ def wait_until(moment: datetime) -> None:
         if remaining <= 0:
             return
         time.sleep(min(remaining, 60))
+
+
+def _skipped_while_waiting(
+    attempt_at: datetime,
+    departure: datetime,
+    closed: dict[datetime, str],
+    closed_path: str,
+) -> bool:
+    """Wait until the attempt, unless this departure was closed while waiting.
+
+    The wait sleeps until the attempt. A skip wakes it at once, and the
+    closed file is read then. The file is also read once when the attempt
+    time arrives. Every read replaces closed, so a skip of another
+    departure is kept for the following loop.
+
+    Args:
+        attempt_at: When this booking may start.
+        departure: Train departure that is about to be booked.
+        closed: Departures that must not be booked again, with the reason.
+            Replaced with the file contents on every read.
+        closed_path: Path to the closed JSON file.
+
+    Returns:
+        True when the departure is in the closed file and must not be booked.
+
+    Raises:
+        SystemExit: The closed file exists but cannot be read.
+    """
+    while True:
+        remaining = (attempt_at - datetime.now(LISBON)).total_seconds()
+        if remaining > 0:
+            wait_closed_wake(remaining)
+            clear_closed_wake()
+        fresh = load_closed(closed_path)
+        closed.clear()
+        closed.update(fresh)
+        if departure in closed:
+            return True
+        if (attempt_at - datetime.now(LISBON)).total_seconds() <= 0:
+            return False
+
+
+def _skipped_during_attempt(
+    departure: datetime,
+    closed: dict[datetime, str],
+    closed_path: str,
+) -> bool:
+    """Reload closed departures after an attempt that did not buy a ticket.
+
+    A skip pressed while the website was open is already in the file. This
+    departure is not tried again. The script keeps running and can book
+    another trip.
+
+    Args:
+        departure: Train departure whose attempt just failed.
+        closed: Departures that must not be booked again, with the reason.
+            Replaced with the file contents.
+        closed_path: Path to the closed JSON file.
+
+    Returns:
+        True when this departure is closed and its retry must not start.
+
+    Raises:
+        SystemExit: The closed file exists but cannot be read.
+    """
+    clear_closed_wake()
+    fresh = load_closed(closed_path)
+    closed.clear()
+    closed.update(fresh)
+    return departure in closed
 
 
 def _upcoming(
@@ -205,7 +275,10 @@ def run(path: str) -> None:
     the process. A restart keeps them. The terminal and Telegram use the same
     sentence for each outcome. A retry of the same departure is printed only.
     The failed departure waits out its retry pause, and another trip can be
-    booked during that wait.
+    booked during that wait. A departure skipped in Telegram wakes the wait
+    and is not booked.     A skip during an attempt stops it before Confirmar and stops further
+    tries of that departure. The script continues. Confirmar that was
+    already pressed can still finish the purchase.
 
     Args:
         path: Path to the schedule JSON file.
@@ -234,7 +307,9 @@ def run(path: str) -> None:
                 f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.\n"
                 f"Процесс бронирования будет начат {attempt_at:%Y-%m-%d %H:%M}."
             )
-        wait_until(attempt_at)
+        if _skipped_while_waiting(attempt_at, departure, closed, closed_path):
+            retry_after.pop(departure, None)
+            continue
         if departure not in retry_after:
             _report(f"Бронирование началось: {line}.")
         try:
@@ -243,13 +318,21 @@ def run(path: str) -> None:
                 STATIONS[trip.origin],
                 STATIONS[trip.destination],
                 departure.strftime("%H:%M"),
+                lambda: _skipped_during_attempt(departure, closed, closed_path),
             )
         except (Exception, SystemExit):
             traceback.print_exc()
+            if _skipped_during_attempt(departure, closed, closed_path):
+                retry_after.pop(departure, None)
+                continue
             when = _pause(path, retry_after, departure)
             text = retry_notice("failed", line, when)
             print(f"{text}\n")
             notify_hourly(notified, departure, "failed", text)
+            continue
+        if status == "skipped":
+            retry_after.pop(departure, None)
+            print(f"Пропуск во время попытки: {line}. Подтверждение не нажато.\n")
             continue
         if status == "missing":
             _close(closed, retry_after, departure, "missing", closed_path)
@@ -266,6 +349,9 @@ def run(path: str) -> None:
                 f"{detail}\n"
                 "Повтора не будет."
             )
+            continue
+        if _skipped_during_attempt(departure, closed, closed_path):
+            retry_after.pop(departure, None)
             continue
         when = _pause(path, retry_after, departure)
         text = retry_notice("no-seats", line, when)
@@ -288,7 +374,8 @@ def main() -> None:
         daemon=True,
     ).start()
     _report("Скрипт запущен.")
-    _report(regular_schedule(os.getenv("SCHEDULE_PATH", "schedule.json")))
+    schedule_path = os.getenv("SCHEDULE_PATH", "schedule.json")
+    _report(schedule_notice(schedule_path, load_closed(os.getenv("CLOSED_PATH", "closed.json")), datetime.now(LISBON)))
     try:
         run(os.getenv("SCHEDULE_PATH", "schedule.json"))
     except KeyboardInterrupt:

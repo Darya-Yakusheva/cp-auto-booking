@@ -13,16 +13,16 @@ from zoneinfo import ZoneInfo
 LISBON = ZoneInfo("Europe/Lisbon")
 """ZoneInfo: Timezone of the timetable and of every booking window."""
 
-WEEKDAYS = {
-    "monday": 0,
-    "tuesday": 1,
-    "wednesday": 2,
-    "thursday": 3,
-    "friday": 4,
-    "saturday": 5,
-    "sunday": 6,
-}
-"""dict[str, int]: Schedule day names mapped to datetime.date.weekday numbers."""
+WEEKDAYS = (
+    ("monday", "пн"),
+    ("tuesday", "вт"),
+    ("wednesday", "ср"),
+    ("thursday", "чт"),
+    ("friday", "пт"),
+    ("saturday", "сб"),
+    ("sunday", "вс"),
+)
+"""tuple[tuple[str, str], ...]: Weekday order. Each item is the schedule name and the short Russian name. Monday is first."""
 
 STATIONS = {
     "Porto": "94-2006",
@@ -91,13 +91,17 @@ def load_trips(path: str) -> list[Trip]:
     stop_minutes_before = schedule["stop_minutes_before"]
     trips = []
     for day_name in schedule["days"]:
+        try:
+            weekday = next(index for index, (name, _) in enumerate(WEEKDAYS) if name == day_name)
+        except StopIteration:
+            raise KeyError(day_name) from None
         for slot_name in ("morning", "evening"):
             if slot_name not in schedule:
                 continue
             slot = schedule[slot_name]
             trips.append(
                 Trip(
-                    weekday=WEEKDAYS[day_name],
+                    weekday=weekday,
                     origin=slot["origin"],
                     destination=slot["destination"],
                     departure=_parse_departure(slot["departure"]),
@@ -123,13 +127,12 @@ def regular_schedule(path: str) -> str:
         ValueError: If a departure string is not HH:MM.
         json.JSONDecodeError: If the file is not valid JSON.
     """
-    weekday_names = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
     lines = ["Постоянное расписание: "]
     groups: dict[tuple[str, str, time], list[int]] = {}
     for trip in load_trips(path):
         groups.setdefault((trip.origin, trip.destination, trip.departure), []).append(trip.weekday)
     for (origin, destination, departure_time), weekdays in groups.items():
-        days = ", ".join(weekday_names[weekday] for weekday in weekdays)
+        days = ", ".join(WEEKDAYS[weekday][1] for weekday in weekdays)
         lines.append(f"{days[0].upper()}{days[1:]}. {origin} → {destination}, {departure_time:%H:%M}")
     return "\n".join(lines)
 
@@ -178,6 +181,122 @@ def next_departure(trip: Trip, now: datetime) -> datetime:
             tzinfo=LISBON,
         )
     return departure
+
+
+def next_open(trip: Trip, closed: dict[datetime, str], now: datetime) -> datetime:
+    """Return the soonest departure of this trip that can still be booked.
+
+    Args:
+        trip: Recurring weekday and clock time.
+        closed: Departures that must not be booked again, with the reason.
+        now: Current moment. Converted to Europe/Lisbon.
+
+    Returns:
+        Departure in Europe/Lisbon. A closed departure, or one inside the
+        stop window, moves to the same slot next week.
+    """
+    now = now.astimezone(LISBON)
+    departure = next_departure(trip, now)
+    while departure in closed or departure - now <= timedelta(minutes=trip.stop_minutes_before):
+        departure = next_departure(trip, departure)
+    return departure
+
+
+def skippable(
+    path: str,
+    closed: dict[datetime, str],
+    now: datetime,
+) -> list[tuple[datetime, Trip]]:
+    """Return the next open occurrence of each weekly trip.
+
+    Args:
+        path: Path to the schedule JSON file.
+        closed: Departures that must not be booked again, with the reason.
+        now: Current moment. Converted to Europe/Lisbon.
+
+    Returns:
+        Departure and trip pairs in schedule order, morning before evening.
+        A closed departure, or one inside the stop window, is replaced by
+        the same slot next week.
+    """
+    rows: list[tuple[datetime, Trip]] = []
+    for trip in load_trips(path):
+        rows.append((next_open(trip, closed, now), trip))
+    return rows
+
+
+def occurrence_text(trip: Trip, departure: datetime) -> str:
+    """Return one departure as shown on a Telegram button.
+
+    Args:
+        trip: Origin and destination.
+        departure: This occurrence. Converted to Europe/Lisbon.
+
+    Returns:
+        A line such as пн 10.11. Porto → Lisbon, 06:45.
+    """
+    departure = departure.astimezone(LISBON)
+    shown = f"{WEEKDAYS[departure.weekday()][1]} {departure:%d.%m}"
+    return f"{shown}. {trip.origin} → {trip.destination}, {departure:%H:%M}"
+
+
+_CLOSED_REASON = {
+    "skipped": "пропущен",
+    "purchased": "куплен",
+    "missing": "нет поезда",
+    "unconfirmed": "не подтверждён",
+}
+"""dict[str, str]: Closed-file reason mapped to the word shown in the schedule."""
+
+
+def _trip_at(trips: list[Trip], departure: datetime) -> Trip | None:
+    """Return the weekly trip that occupies this clock time.
+
+    Args:
+        trips: Trips loaded from the schedule.
+        departure: One occurrence in Europe/Lisbon.
+
+    Returns:
+        The trip with the same weekday and clock time, or None when the
+        schedule no longer has that slot.
+    """
+    clock = departure.time().replace(microsecond=0)
+    for trip in trips:
+        if trip.weekday == departure.weekday() and trip.departure == clock:
+            return trip
+    return None
+
+
+def schedule_notice(path: str, closed: dict[datetime, str], now: datetime) -> str:
+    """Return the timetable, the next open trips, and the closed ones.
+
+    Args:
+        path: Path to the schedule JSON file.
+        closed: Departures that must not be booked again, with the reason.
+        now: Current moment. Converted to Europe/Lisbon.
+
+    Returns:
+        The standing weekly timetable, then one line for each next trip
+        that can still be booked. Closed departures that have not left yet
+        follow in their own section. A file with no closed departures omits
+        that section.
+    """
+    now = now.astimezone(LISBON)
+    lines = [regular_schedule(path), "", "Ближайшие рейсы:"]
+    for departure, trip in skippable(path, closed, now):
+        lines.append(occurrence_text(trip, departure))
+    trips = load_trips(path)
+    closed_lines = []
+    for departure, reason in sorted(closed.items()):
+        moment = departure.astimezone(LISBON)
+        if moment <= now:
+            continue
+        trip = _trip_at(trips, moment)
+        shown = occurrence_text(trip, moment) if trip is not None else f"{moment:%d.%m %H:%M}"
+        closed_lines.append(f"{shown}, {_CLOSED_REASON.get(reason, reason)}")
+    if closed_lines:
+        lines.extend(["", "Закрытые:", *closed_lines])
+    return "\n".join(lines)
 
 
 def opens_at(departure: datetime) -> datetime:

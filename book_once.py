@@ -9,6 +9,7 @@ face another passenger. It confirms the purchase only when the total is
 
 import os
 import re
+from collections.abc import Callable
 from typing import Literal, NamedTuple
 
 from dotenv import load_dotenv
@@ -24,7 +25,7 @@ from telegram_bot import notify
 
 load_dotenv()
 
-BookingStatus = Literal["purchased", "no-seats", "missing", "unconfirmed"]
+BookingStatus = Literal["purchased", "no-seats", "missing", "unconfirmed", "skipped"]
 
 
 class Account(NamedTuple):
@@ -773,6 +774,7 @@ def book(
     departure_station: str,
     arrival_station: str,
     departure: str,
+    stop: Callable[[], bool] | None = None,
 ) -> tuple[BookingStatus, str]:
     """Run one purchase attempt in a hidden browser.
 
@@ -781,6 +783,8 @@ def book(
         departure_station: CP id of the origin station.
         arrival_station: CP id of the destination station.
         departure: Departure time as HH:MM.
+        stop: Called after a seat is chosen, before payment. When it
+            returns True, Confirmar is not pressed.
 
     Returns:
         The outcome and a page address. The address is set only when
@@ -790,6 +794,7 @@ def book(
         free seat. "missing" means the requested
         time is not in the results. "unconfirmed" means Confirmar was
         pressed and must not be pressed again for this departure.
+        "skipped" means stop returned True before payment.
     """
     account = load_account("CP_LOGIN", "CP_PASSWORD", "CP_CARD")
     with sync_playwright() as playwright:
@@ -804,6 +809,8 @@ def book(
                 return opened, ""
             if not select_best_seat(page):
                 return "no-seats", ""
+            if stop is not None and stop():
+                return "skipped", ""
             return complete_payment(page)
         finally:
             browser.close()
