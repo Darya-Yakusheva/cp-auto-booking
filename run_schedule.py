@@ -89,6 +89,42 @@ def _forget_past(
             del retry_after[departure]
 
 
+def route_notice(origin: str, destination: str, departure: datetime) -> str:
+    """Return the route and departure shown in a notice.
+
+    Args:
+        origin: Station name, such as Porto.
+        destination: Station name, such as Lisbon.
+        departure: This occurrence in Europe/Lisbon.
+
+    Returns:
+        Origin, destination, travel date, and departure time.
+    """
+    return (
+        f"{origin} → {destination}, "
+        f"{travel_date(departure)} в {departure:%H:%M}"
+    )
+
+
+def retry_notice(kind: str, line: str, when: datetime) -> str:
+    """Return the notice for an attempt that will be tried again.
+
+    Confirmar without the success page is not a retry. The weekly run
+    closes that departure, and person 1 of a pair is not bought again.
+
+    Args:
+        kind: failed or no-seats.
+        line: Route text from route_notice, with a passenger when needed.
+        when: Moment of the next attempt in Europe/Lisbon.
+
+    Returns:
+        The reason and the next attempt time. Telegram receives it at most
+        once an hour. The terminal prints it on every failed attempt.
+    """
+    reason = "Попытка сорвалась" if kind == "failed" else "Мест нет"
+    return f"{reason}: {line}. Следующая попытка {when:%Y-%m-%d %H:%M}."
+
+
 def _trip_line(trip: Trip, departure: datetime) -> str:
     """Return the route and departure shown in a notice.
 
@@ -99,10 +135,7 @@ def _trip_line(trip: Trip, departure: datetime) -> str:
     Returns:
         Origin, destination, travel date, and departure time.
     """
-    return (
-        f"{trip.origin} → {trip.destination}, "
-        f"{travel_date(departure)} в {departure:%H:%M}"
-    )
+    return route_notice(trip.origin, trip.destination, departure)
 
 
 def _report(text: str) -> None:
@@ -148,15 +181,20 @@ def _on_stop(signum: int, frame: FrameType | None) -> None:
     raise KeyboardInterrupt
 
 
-def _pause(path: str, retry_after: dict[datetime, datetime], departure: datetime) -> None:
+def _pause(path: str, retry_after: dict[datetime, datetime], departure: datetime) -> datetime:
     """Set the next attempt for a departure that failed.
 
     Args:
         path: Path to the schedule JSON file.
         retry_after: Earliest moment when a failed departure may be tried again.
         departure: Train departure to retry.
+
+    Returns:
+        The moment stored for this departure.
     """
-    retry_after[departure] = datetime.now(LISBON) + retry_delay(path)
+    moment = datetime.now(LISBON) + retry_delay(path)
+    retry_after[departure] = moment
+    return moment
 
 
 def run(path: str) -> None:
@@ -189,9 +227,7 @@ def run(path: str) -> None:
         planned.sort(key=lambda item: item[0])
         attempt_at, departure, trip = planned[0]
         line = _trip_line(trip, departure)
-        if departure in retry_after:
-            print(f"Повтор попытки бронирования: {line}. Следующая попытка {attempt_at:%Y-%m-%d %H:%M}.\n")
-        else:
+        if departure not in retry_after:
             _report(
                 f"Следующее бронирование: {line}.\n"
                 f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.\n"
@@ -209,10 +245,10 @@ def run(path: str) -> None:
             )
         except (Exception, SystemExit):
             traceback.print_exc()
-            text = f"Попытка сорвалась: {line}. Повторим позже."
+            when = _pause(path, retry_after, departure)
+            text = retry_notice("failed", line, when)
             print(f"{text}\n")
             notify_hourly(notified, departure, "failed", text)
-            _pause(path, retry_after, departure)
             continue
         if status == "missing":
             _close(closed, retry_after, departure, "missing", closed_path)
@@ -230,10 +266,10 @@ def run(path: str) -> None:
                 "Повтора не будет."
             )
             continue
-        text = f"Мест нет: {line}. Повторим позже."
+        when = _pause(path, retry_after, departure)
+        text = retry_notice("no-seats", line, when)
         print(f"{text}\n")
         notify_hourly(notified, departure, "no-seats", text)
-        _pause(path, retry_after, departure)
 
 
 def main() -> None:

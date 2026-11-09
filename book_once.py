@@ -27,14 +27,49 @@ load_dotenv()
 BookingStatus = Literal["purchased", "no-seats", "missing", "unconfirmed"]
 
 
-def sign_in(page: Page) -> None:
+class Account(NamedTuple):
+    """One CP passenger's login and rail pass.
+
+    Attributes:
+        login: myCP email.
+        password: myCP password.
+        card: Transport card number for Passe Ferroviário Verde.
+    """
+
+    login: str
+    password: str
+    card: str
+
+
+def load_account(login_key: str, password_key: str, card_key: str) -> Account:
+    """Read one passenger from the environment.
+
+    Args:
+        login_key: Environment variable with the myCP email.
+        password_key: Environment variable with the myCP password.
+        card_key: Environment variable with the rail-pass card number.
+
+    Returns:
+        The three values. An empty login or password is still returned
+        and fails later on the sign-in form.
+
+    Raises:
+        SystemExit: The card variable is missing or empty. The browser
+            is not opened.
+    """
+    card = os.environ.get(card_key, "")
+    if not card:
+        raise SystemExit(f"В .env нет {card_key}.")
+    return Account(os.environ.get(login_key, ""), os.environ.get(password_key, ""), card)
+
+
+def sign_in(page: Page, account: Account) -> None:
     """Sign in to CP before searching for a train.
 
     Args:
         page: Browser page used for the whole booking.
+        account: Passenger whose email and password fill the form.
     """
-    login = os.environ["CP_LOGIN"]
-    password = os.environ["CP_PASSWORD"]
     page.goto("https://www.cp.pt/pt/mycp", timeout=60_000)
     accept_cookies(page)
     password_box = page.locator("input[type='password']")
@@ -48,8 +83,8 @@ def sign_in(page: Page) -> None:
         password_box.wait_for(timeout=20_000)
     accept_cookies(page)
     form = page.locator("form").filter(has=password_box).last
-    form.locator("input:not([type='password']):not([type='hidden'])").first.fill(login)
-    form.locator("input[type='password']").fill(password)
+    form.locator("input:not([type='password']):not([type='hidden'])").first.fill(account.login)
+    form.locator("input[type='password']").fill(account.password)
     page.get_by_role("button", name="Entrar agora").click()
     try:
         page.wait_for_url(re.compile(r"www\.cp\.pt/pt"), timeout=30_000)
@@ -153,18 +188,14 @@ def seats_unavailable(page: Page) -> bool:
     return False
 
 
-def apply_green_pass(page: Page) -> None:
+def apply_green_pass(page: Page, account: Account) -> None:
     """Select the rail pass and continue.
 
     Args:
         page: Passenger page at /pt/compra-online.
-
-    Raises:
-        SystemExit: CP_CARD is missing from the environment.
+        account: Passenger whose card number is entered as the extra information.
     """
-    card = os.environ.get("CP_CARD", "")
-    if not card:
-        raise SystemExit("В .env нет CP_CARD.")
+    card = account.card
     discount = page.get_by_label(re.compile(r"^Desconto"))
     if discount.evaluate("element => element.tagName") == "SELECT":
         discount.select_option(label="Passe Ferroviário Verde")
@@ -526,6 +557,38 @@ def _free_seat(page: Page, number: str) -> Locator | None:
     return seats.first
 
 
+def confirm_assigned_seat(page: Page) -> tuple[str, str] | None:
+    """Accept the assigned seat when every carriage is 100% full.
+
+    No other seat is compared and the editor is not opened. The weekly
+    booking and the pair booking both use this.
+
+    Args:
+        page: Purchase page showing the carriage list and the assigned seat.
+
+    Returns:
+        The carriage label and the seat number after Avançar is pressed.
+        None when a carriage is not marked 100% full, so the caller may
+        search. Confirmar is not pressed here.
+    """
+    page.locator(
+        ".seating-map__attribute-direction img[alt='arrow-direction']"
+    ).first.wait_for(timeout=20_000)
+    if not _train_is_full(page):
+        return None
+    active = page.locator("button.seat.seat--active:not(.clean-seat)")
+    active.first.wait_for(timeout=20_000)
+    seat = active.first
+    number = _seat_number(seat)
+    carriage = _carriage_label(_selected_carriage(page))
+    choice = _seat_choice(page, seat, _forward_is_inverted(page))
+    text = f"Свободно было только одно место, {_seat_text(number, carriage, choice)}. Оно подтверждено."
+    print(text)
+    notify(text)
+    _advance(page)
+    return carriage, number
+
+
 def select_best_seat(page: Page) -> bool:
     """Choose the best available seat, then continue.
 
@@ -546,23 +609,11 @@ def select_best_seat(page: Page) -> bool:
         SystemExit: The named carriage is missing, or the seat click or
             save does not finish.
     """
-    page.locator(
-        ".seating-map__attribute-direction img[alt='arrow-direction']"
-    ).first.wait_for(timeout=20_000)
+    if confirm_assigned_seat(page) is not None:
+        return True
     active = page.locator("button.seat.seat--active:not(.clean-seat)")
     active.first.wait_for(timeout=20_000)
     forward_is_inverted = _forward_is_inverted(page)
-    if _train_is_full(page):
-        seat = active.first
-        number = _seat_number(seat)
-        carriage = _carriage_label(_selected_carriage(page))
-        choice = _seat_choice(page, seat, forward_is_inverted)
-        details = _seat_text(number, carriage, choice)
-        text = f"Свободно было только одно место, {details}. Оно подтверждено."
-        print(text)
-        notify(text)
-        _advance(page)
-        return True
     assigned = active.first
     assigned_number = _seat_number(assigned)
     assigned_carriage = _carriage_label(_selected_carriage(page))
@@ -656,6 +707,67 @@ def purchase_confirmed(page: Page) -> bool:
     return True
 
 
+def open_seat_map(
+    page: Page,
+    account: Account,
+    start_date: str,
+    departure_station: str,
+    arrival_station: str,
+    departure: str,
+) -> Literal["ready", "missing", "no-seats"]:
+    """Sign in and stop on the seat map, before a seat is chosen.
+
+    Args:
+        page: Empty browser page.
+        account: Passenger whose login and rail pass are used.
+        start_date: Travel date as YYYY-MM-DD.
+        departure_station: CP id of the origin station.
+        arrival_station: CP id of the destination station.
+        departure: Departure time as HH:MM.
+
+    Returns:
+        ready when the seat map is open. missing when that departure is
+        not listed. no-seats when CP shows the page without a seat map.
+    """
+    sign_in(page, account)
+    page.goto(search_url(start_date, departure_station, arrival_station), timeout=60_000)
+    accept_cookies(page)
+    if not select_departure(page, departure):
+        return "missing"
+    accept_terms_and_continue(page)
+    if seats_unavailable(page):
+        return "no-seats"
+    apply_green_pass(page, account)
+    return "ready"
+
+
+def complete_payment(page: Page) -> tuple[BookingStatus, str]:
+    """Open payment and press Confirmar.
+
+    The seat step must already be finished, including Avançar.
+
+    Args:
+        page: Review page shown after the seat was accepted.
+
+    Returns:
+        purchased and an empty address when Ver bilhetes is visible.
+        unconfirmed and the page address when Confirmar was pressed and
+        that page did not open.
+
+    Raises:
+        SystemExit: The payable total is shown and is not exactly €0.00.
+    """
+    proceed_to_payment(page)
+    confirm_purchase(page)
+    try:
+        confirmed = purchase_confirmed(page)
+    except Exception:
+        confirmed = False
+    if confirmed:
+        return "purchased", ""
+    return "unconfirmed", page.url
+
+
 def book(
     start_date: str,
     departure_station: str,
@@ -679,31 +791,20 @@ def book(
         time is not in the results. "unconfirmed" means Confirmar was
         pressed and must not be pressed again for this departure.
     """
+    account = load_account("CP_LOGIN", "CP_PASSWORD", "CP_CARD")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         context = browser.new_context(locale="pt-PT")
         page = context.new_page()
         try:
-            sign_in(page)
-            page.goto(search_url(start_date, departure_station, arrival_station), timeout=60_000)
-            accept_cookies(page)
-            if not select_departure(page, departure):
-                return "missing", ""
-            accept_terms_and_continue(page)
-            if seats_unavailable(page):
-                return "no-seats", ""
-            apply_green_pass(page)
+            opened = open_seat_map(
+                page, account, start_date, departure_station, arrival_station, departure
+            )
+            if opened != "ready":
+                return opened, ""
             if not select_best_seat(page):
                 return "no-seats", ""
-            proceed_to_payment(page)
-            confirm_purchase(page)
-            try:
-                confirmed = purchase_confirmed(page)
-            except Exception:
-                confirmed = False
-            if confirmed:
-                return "purchased", ""
-            return "unconfirmed", page.url
+            return complete_payment(page)
         finally:
             browser.close()
 
