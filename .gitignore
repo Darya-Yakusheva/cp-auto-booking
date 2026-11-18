@@ -18,6 +18,9 @@ data/**
 local/**
 closed.json
 closed.json.tmp
+together.json
+together_state.json
+together_state.json.tmp
 
 # Session files
 sessions/

@@ -1,0 +1,12 @@
+{
+  "stop_minutes_before": 15,
+  "check_interval_minutes": 5,
+  "trips": [
+    {
+      "date": "2026-12-01",
+      "departure": "06:45",
+      "origin": "Porto",
+      "destination": "Lisbon"
+    }
+  ]
+}

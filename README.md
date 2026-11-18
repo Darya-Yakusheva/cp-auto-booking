@@ -84,3 +84,22 @@ docker compose start
 ```
 
 `docker compose up` without `-d` stays attached. Ctrl+C stops that run. After `-d`, stop the container with `docker compose stop`. The machine needs about 1 GB of free memory for Chromium.
+
+## Pair booking
+
+`run_together.py` books two passengers on trains listed by date, not on the weekly template. `together.example.json` is the sample. Copy it to `together.json` and put the real trips there. `together.json` and `together_state.json` are ignored by git.
+
+Person 1 uses `CP_LOGIN`, `CP_PASSWORD`, and `CP_CARD`. Person 2 uses `CP_LOGIN_2`, `CP_PASSWORD_2`, and `CP_CARD_2`. Both cards have to be set before the run. The second account is read only when person 2 is about to be bought.
+
+Each trip has `date` as `YYYY-MM-DD`, `departure` as `HH:MM`, and `origin` and `destination` as `Porto` or `Lisbon`. `stop_minutes_before` ends retries. `check_interval_minutes` is the pause after a failed attempt. Booking starts 23 hours, 59 minutes, and 30 seconds before departure, the same moment as the weekly script.
+
+From the project directory, with the virtual environment active:
+
+```bash
+python run_together.py --preview together.json
+python run_together.py --buy together.json
+```
+
+`--preview` opens two visible windows for the first trip only and stops before payment. The sale has to be open already, or the site will not show seats. `--buy` waits until the sale opens, buys person 1, then buys person 2 on the seat saved next to them. If no pair is free, person 1 takes the best single seat and person 2 takes the best remaining seat. Progress is written to `together_state.json`, so a restart does not buy person 1 again. A passenger left unconfirmed is not bought again. Leave the terminal open. Sleep pauses the wait.
+
+Do not leave `run_schedule.py` running for the same train. It would buy person 1's account at the same opening time.
