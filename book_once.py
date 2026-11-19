@@ -64,25 +64,60 @@ def load_account(login_key: str, password_key: str, card_key: str) -> Account:
     return Account(os.environ.get(login_key, ""), os.environ.get(password_key, ""), card)
 
 
+def _show_password(page: Page) -> bool:
+    """Open the sign-in form when the password field is not already shown.
+
+    The sign-in link is given 8 seconds.
+
+    Args:
+        page: myCP page that may already show the password field.
+
+    Returns:
+        True when the password field is visible.
+    """
+    password_box = page.locator("input[type='password']")
+    try:
+        password_box.wait_for(timeout=8_000)
+        return True
+    except PlaywrightTimeoutError:
+        pass
+    try:
+        page.get_by_role(
+            "link",
+            name=re.compile(r"Iniciar sessão|Entrar", re.IGNORECASE),
+        ).click(timeout=8_000)
+    except PlaywrightTimeoutError:
+        return False
+    try:
+        password_box.wait_for(timeout=20_000)
+    except PlaywrightTimeoutError:
+        return False
+    return True
+
+
 def sign_in(page: Page, account: Account) -> None:
     """Sign in to CP before searching for a train.
+
+    myCP is opened again once when neither the password field nor the
+    sign-in link produces a form.
 
     Args:
         page: Browser page used for the whole booking.
         account: Passenger whose email and password fill the form.
+
+    Raises:
+        SystemExit: The sign-in form did not open, or it is still open
+            after Entrar agora.
     """
     page.goto("https://www.cp.pt/pt/mycp", timeout=60_000)
     accept_cookies(page)
-    password_box = page.locator("input[type='password']")
-    try:
-        password_box.wait_for(timeout=8_000)
-    except PlaywrightTimeoutError:
-        page.get_by_role(
-            "link",
-            name=re.compile(r"Iniciar sessão|Entrar", re.IGNORECASE),
-        ).click()
-        password_box.wait_for(timeout=20_000)
+    if not _show_password(page):
+        page.goto("https://www.cp.pt/pt/mycp", timeout=60_000)
+        accept_cookies(page)
+        if not _show_password(page):
+            raise SystemExit("Вход в CP не открылся.")
     accept_cookies(page)
+    password_box = page.locator("input[type='password']")
     form = page.locator("form").filter(has=password_box).last
     form.locator("input:not([type='password']):not([type='hidden'])").first.fill(account.login)
     form.locator("input[type='password']").fill(account.password)
@@ -522,22 +557,30 @@ def _seat_choice(page: Page, seat: Locator, forward_is_inverted: bool) -> SeatCh
     return SeatChoice(rank, by_window, faces_forward, has_socket)
 
 
-def _open_named_carriage(page: Page, carriages: Locator, name: str) -> None:
+def _open_named_carriage(page: Page, name: str) -> bool:
     """Open the carriage whose label starts with this name.
+
+    The carriage list is read here, not from a list captured earlier.
+    CP rebuilds that list while carriages are opened.
 
     Args:
         page: Purchase page showing the carriage list.
-        carriages: Enabled carriage options.
         name: Carriage label before the first comma, such as Carruagem 24.
 
+    Returns:
+        True when an enabled carriage with this name was opened.
+        False when the current list has no such name.
+
     Raises:
-        SystemExit: No enabled carriage has this name.
+        PlaywrightTimeoutError: The carriage does not become selected.
     """
+    carriages = page.get_by_role("listbox").get_by_role("option", disabled=False)
     for index in range(carriages.count()):
-        if _carriage_label(carriages.nth(index)) == name:
-            _open_carriage(page, carriages.nth(index))
-            return
-    raise SystemExit(f"Вагон {name} не найден.")
+        carriage = carriages.nth(index)
+        if _carriage_label(carriage) == name:
+            _open_carriage(page, carriage)
+            return True
+    return False
 
 
 def _free_seat(page: Page, number: str) -> Locator | None:
@@ -590,6 +633,68 @@ def confirm_assigned_seat(page: Page) -> tuple[str, str] | None:
     return carriage, number
 
 
+def _scan_best(page: Page, ceiling: SeatRank | None) -> tuple[str, str] | None:
+    """Return the best free seat that ranks better than ceiling.
+
+    The carriage list is read at the start of this scan. A ceiling of
+    None accepts every free seat and keeps the best rank found.
+
+    Args:
+        page: Purchase page with the seat editor open.
+        ceiling: Rank to beat. Seats of this rank or worse are skipped.
+            None starts from the first free seat.
+
+    Returns:
+        Carriage label and seat number. None when no free seat beats
+        the ceiling.
+    """
+    carriages = page.get_by_role("listbox").get_by_role("option", disabled=False)
+    best: tuple[str, str] | None = None
+    for index in range(carriages.count()):
+        carriage = carriages.nth(index)
+        _open_carriage(page, carriage)
+        carriage_name = _carriage_label(carriage)
+        forward_is_inverted = _forward_is_inverted(page)
+        seats = _seats(page, "free", enabled_only=True)
+        for seat_index in range(seats.count()):
+            seat = seats.nth(seat_index)
+            seat_rank = _seat_choice(page, seat, forward_is_inverted).rank
+            if ceiling is not None and seat_rank >= ceiling:
+                continue
+            best = (carriage_name, _seat_number(seat))
+            ceiling = seat_rank
+            if ceiling == BEST_RANK:
+                return best
+    return best
+
+
+def _save_named(page: Page, carriage_name: str, number: str) -> bool:
+    """Open one carriage from the current list and save that seat.
+
+    Args:
+        page: Purchase page with the seat editor open.
+        carriage_name: Carriage label before the first comma.
+        number: Printed seat number to save.
+
+    Returns:
+        True when the seat was saved and Avançar was pressed.
+        False when that carriage is not in the current list or the seat
+        is not free.
+
+    Raises:
+        SystemExit: The seat click or the save does not finish.
+    """
+    if not _open_named_carriage(page, carriage_name):
+        return False
+    seat = _free_seat(page, number)
+    if seat is None:
+        return False
+    choice = _seat_choice(page, seat, _forward_is_inverted(page))
+    _save_seat(page, seat, choice)
+    _advance(page)
+    return True
+
+
 def select_best_seat(page: Page) -> bool:
     """Choose the best available seat, then continue.
 
@@ -603,12 +708,12 @@ def select_best_seat(page: Page) -> bool:
         page: Purchase page showing the carriage seat map.
 
     Returns:
-        False when the seat chosen for saving is not free. The caller
-        reports that no seats are available and retries later.
+        False when no free seat can be saved. A missing carriage name or
+        a taken number is saved as the best seat still free on the map.
+        The caller reports that no seats are available only then.
 
     Raises:
-        SystemExit: The named carriage is missing, or the seat click or
-            save does not finish.
+        SystemExit: The seat click or the save does not finish.
     """
     if confirm_assigned_seat(page) is not None:
         return True
@@ -626,37 +731,17 @@ def select_best_seat(page: Page) -> bool:
         notify(text)
         _advance(page)
         return True
-    best_rank = choice.rank
-    best = (assigned_carriage, assigned_number)
     page.get_by_role("button", name="Alterar lugares").click()
     page.get_by_role("button", name="Guardar novos lugares").wait_for(timeout=15_000)
-    carriages = page.get_by_role("listbox").get_by_role("option", disabled=False)
-    for index in range(carriages.count()):
-        carriage = carriages.nth(index)
-        _open_carriage(page, carriage)
-        carriage_name = _carriage_label(carriage)
-        forward_is_inverted = _forward_is_inverted(page)
-        seats = _seats(page, "free", enabled_only=True)
-        for seat_index in range(seats.count()):
-            seat = seats.nth(seat_index)
-            seat_rank = _seat_choice(page, seat, forward_is_inverted).rank
-            if seat_rank >= best_rank:
-                continue
-            best = (carriage_name, _seat_number(seat))
-            best_rank = seat_rank
-            if best_rank == BEST_RANK:
-                break
-        if best_rank == BEST_RANK:
-            break
-    carriage_name, number = best
-    _open_named_carriage(page, carriages, carriage_name)
-    seat = _free_seat(page, number)
-    if seat is None:
+    found = _scan_best(page, choice.rank)
+    if found is None:
+        found = (assigned_carriage, assigned_number)
+    if _save_named(page, found[0], found[1]):
+        return True
+    found = _scan_best(page, None)
+    if found is None:
         return False
-    choice = _seat_choice(page, seat, _forward_is_inverted(page))
-    _save_seat(page, seat, choice)
-    _advance(page)
-    return True
+    return _save_named(page, found[0], found[1])
 
 
 def proceed_to_payment(page: Page) -> None:
@@ -787,14 +872,15 @@ def book(
             returns True, Confirmar is not pressed.
 
     Returns:
-        The outcome and a page address. The address is set only when
+        The outcome and a detail. The detail is a page address only when
         Confirmar was pressed and the success page did not open.
-        "purchased" means Ver bilhetes is visible. "no-seats" means CP
-        refused the purchase before payment, or the seat editor found no
-        free seat. "missing" means the requested
-        time is not in the results. "unconfirmed" means Confirmar was
-        pressed and must not be pressed again for this departure.
-        "skipped" means stop returned True before payment.
+        "purchased" means Ver bilhetes is visible. "no-seats" from the
+        sem-lugares page has the detail sem-lugares. "no-seats" when the
+        seat map is open but no free seat can be saved has the detail
+        "выбранное место занято". "missing" means the requested time is
+        not in the results. "unconfirmed" means Confirmar was pressed and
+        must not be pressed again for this departure. "skipped" means
+        stop returned True before payment.
     """
     account = load_account("CP_LOGIN", "CP_PASSWORD", "CP_CARD")
     with sync_playwright() as playwright:
@@ -805,10 +891,12 @@ def book(
             opened = open_seat_map(
                 page, account, start_date, departure_station, arrival_station, departure
             )
+            if opened == "no-seats":
+                return "no-seats", "sem-lugares"
             if opened != "ready":
                 return opened, ""
             if not select_best_seat(page):
-                return "no-seats", ""
+                return "no-seats", "выбранное место занято"
             if stop is not None and stop():
                 return "skipped", ""
             return complete_payment(page)

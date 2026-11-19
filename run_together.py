@@ -468,19 +468,21 @@ def _schedule_retry(
     notified: dict[tuple[datetime, str], datetime],
     kind: str,
 ) -> None:
-    """Wait one check interval before this trip is tried again.
+    """Set when this trip is tried again and print that moment.
 
     Args:
         step: The trip and the passenger that was not bought.
-        pause: Time between attempts of the same trip.
+        pause: Time before the next attempt. Zero starts it as soon as
+            this one ends. The check interval is used after sem-lugares.
         retry_after: Earliest moment when a failed trip may be tried again,
             keyed by trip_key. This function writes the next moment.
         notified: Last time each departure and notice kind was sent.
-        kind: failed or no-seats.
+        kind: failed or no-seats. no-seats means CP showed sem-lugares.
     """
     moment = datetime.now(LISBON) + pause
     retry_after[step.key] = moment
-    text = retry_notice(kind, _step_line(step), moment)
+    reason = "sem-lugares" if kind == "no-seats" else ""
+    text = retry_notice(kind, _step_line(step), moment, reason)
     print(f"{text}\n")
     notify_hourly(notified, step.trip.departure, kind, text)
 
@@ -490,12 +492,12 @@ def buy(path: str) -> None:
 
     The nearest booking is announced first. After each purchased ticket
     the following one is announced. When nothing is left, that message
-    says every pair booking is done and this function returns. A purchase
-    that did not happen waits check_interval_minutes and is tried again
-    until the stop window. The retry itself is only printed. Telegram
-    hears that sentence at most once an hour, as the weekly scheduler
-    does. A passenger left unconfirmed is not tried again.
-    Saved progress is kept, so a restart does not buy person 1 twice.
+    says every pair booking is done and this function returns. sem-lugares
+    waits check_interval_minutes. Any other attempt that did not buy a
+    ticket is tried again as soon as the browser closes. The retry itself
+    is only printed. Telegram hears that sentence at most once an hour, as
+    the weekly scheduler does. A passenger left unconfirmed is not tried
+    again. Saved progress is kept, so a restart does not buy person 1 twice.
 
     Args:
         path: Path to the trip list JSON file.
@@ -531,12 +533,12 @@ def buy(path: str) -> None:
             if str(error).startswith("В .env нет"):
                 raise
             traceback.print_exc()
-            _schedule_retry(step, pause, retry_after, notified, "failed")
+            _schedule_retry(step, timedelta(0), retry_after, notified, "failed")
             save_state(state_path, records)
             continue
         except Exception:
             traceback.print_exc()
-            _schedule_retry(step, pause, retry_after, notified, "failed")
+            _schedule_retry(step, timedelta(0), retry_after, notified, "failed")
             save_state(state_path, records)
             continue
         save_state(state_path, records)
@@ -561,7 +563,10 @@ def buy(path: str) -> None:
             notify(text)
             report_next(trips, records, retry_after)
             continue
-        _schedule_retry(step, pause, retry_after, notified, status)
+        if status == "no-seats":
+            _schedule_retry(step, pause, retry_after, notified, "no-seats")
+            continue
+        _schedule_retry(step, timedelta(0), retry_after, notified, "failed")
 
 
 def main() -> None:

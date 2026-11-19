@@ -333,10 +333,12 @@ def _save_open_seat(page: Page, carriage: str, number: str) -> bool:
         number: Printed seat number to select.
 
     Returns:
-        True when the seat was saved. False when it is not free.
+        True when the seat was saved. False when the carriage is not in
+        the current list or the seat is not free.
     """
-    carriages = page.get_by_role("listbox").get_by_role("option", disabled=False)
-    _open_named_carriage(page, carriages, carriage)
+    if not _open_named_carriage(page, carriage):
+        print(f"Вагон {carriage} не найден в текущем списке. Сохранение не нажато.\n")
+        return False
     seat = _free_seat(page, number)
     if seat is None:
         print(f"Место {number} не свободно. Сохранение не нажато.\n")
@@ -492,16 +494,23 @@ def buy_passenger(
     Returns:
         The purchase status and, for person 1, the chosen pair. The
         pair's second number is empty when person 1 sat alone. Person 2
-        returns None for the pair. None also means no seat was saved.
+        returns None for the pair. no-seats means CP showed sem-lugares.
+        failed means the train was missing or no free seat could be saved.
+        None for the pair also means no seat was saved.
     """
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_context(locale="pt-PT").new_page()
         try:
-            if not _reach_seat_map(
+            opened = open_seat_map(
                 page, account, start_date, departure_station, arrival_station, departure
-            ):
+            )
+            if opened == "no-seats":
+                print("CP не открыл места. Confirmar не нажимался.\n")
                 return "no-seats", None
+            if opened != "ready":
+                print("Поезда нет в списке. Confirmar не нажимался.\n")
+                return "failed", None
             assigned = confirm_assigned_seat(page)
             if assigned is not None:
                 carriage, number = assigned
@@ -526,7 +535,7 @@ def buy_passenger(
                 single = _best_single(page)
                 if single is None:
                     print("Свободных мест нет. Confirmar не нажимался.\n")
-                    return "no-seats", None
+                    return "failed", None
                 carriage, number = single
                 if alone:
                     print(f"Ищем место пассажира 2. Покупаем {number}, {carriage}.\n")
@@ -538,7 +547,7 @@ def buy_passenger(
             elif pair is None:
                 print(f"Покупаем место пассажира 2: {number}, {carriage}.\n")
             if not _save_open_seat(page, carriage, number):
-                return "no-seats", None
+                return "failed", None
             status = _pay(page)
             if pair is None and not alone:
                 pair = _alone_pair(carriage, number)
