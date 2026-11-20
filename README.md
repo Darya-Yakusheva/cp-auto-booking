@@ -52,11 +52,11 @@ The script signs in, accepts cookies, selects the requested train, accepts the s
 - If that seat already has a socket, faces the direction of travel, and does not face another passenger, the script keeps it without opening the seat editor.
 - Otherwise the assigned seat is remembered. Carriages that are not 100% full are opened once, and the seat is replaced only by a better one. A seat that faces another passenger ranks below every seat that does not. Within each group the order is a socket facing forward, a socket facing backward, a window seat facing forward, a window seat facing backward, an aisle seat facing forward, then an aisle seat facing backward. Window seats are the first and last rows of the map. A socket is the power mark on the seat. Wheelchair and bicycle seats are skipped.
 - If nothing better is free, the remembered seat is selected again and saved.
-- If editing finds no free seat, that departure is reported as having no seats and waits `check_interval_minutes`.
+- If editing finds no free seat, that departure is reported as having no seats. The next attempt starts as soon as the browser closes.
 - `Confirmar` is pressed once. If the payable total is shown and is not `0,00 €`, it is not pressed.
 - A purchase counts only when the page address contains `sucesso-bilhetes` and the text "ver bilhetes" is visible. The script does not open the tickets. If Confirmar was pressed and that page is not recognized, the departure is closed as `unconfirmed` and is not retried. The notice includes the page address. Delete that line from the closed file only after checking that CP did not issue the ticket.
 
-Any other failure is printed as a traceback. That departure waits out the same pause, and another due trip can run during the wait.
+Any other failure is printed as a traceback. The next attempt starts as soon as the browser closes.
 
 ## Schedule
 
@@ -64,7 +64,7 @@ The schedule file is the weekly template. `SCHEDULE_PATH` names it, and `schedul
 
 Booking starts 23 hours, 59 minutes, and 30 seconds before departure. A Monday 06:45 train therefore starts on Sunday at 06:45:30. `Porto` and `Lisbon` in the file are the station names; their CP ids live in `trips.py`.
 
-`stop_minutes_before` ends retries for that departure. `check_interval_minutes` is the pause before the same departure is tried again. A different departure is not held behind that pause. A finished purchase, a departure that was not listed, and a confirmation whose success page did not open are written to the closed file until that train has left. Restarting the process keeps them. The weekly lines in `schedule.json` are never deleted.
+`stop_minutes_before` ends retries for that departure. `check_interval_minutes` is the pause after the sem-lugares page. Any other failed attempt starts again as soon as the browser closes. A different departure is not held behind the sem-lugares pause. A finished purchase, a departure that was not listed, and a confirmation whose success page did not open are written to the closed file until that train has left. Restarting the process keeps them. The weekly lines in `schedule.json` are never deleted.
 
 ## Docker
 
@@ -91,7 +91,7 @@ docker compose start
 
 Person 1 uses `CP_LOGIN`, `CP_PASSWORD`, and `CP_CARD`. Person 2 uses `CP_LOGIN_2`, `CP_PASSWORD_2`, and `CP_CARD_2`. Both cards have to be set before the run. The second account is read only when person 2 is about to be bought.
 
-Each trip has `date` as `YYYY-MM-DD`, `departure` as `HH:MM`, and `origin` and `destination` as `Porto` or `Lisbon`. `stop_minutes_before` ends retries. `check_interval_minutes` is the pause after a failed attempt. Booking starts 23 hours, 59 minutes, and 30 seconds before departure, the same moment as the weekly script.
+Each trip has `date` as `YYYY-MM-DD`, `departure` as `HH:MM`, and `origin` and `destination` as `Porto` or `Lisbon`. `stop_minutes_before` ends retries. `check_interval_minutes` is the pause after sem-lugares. Any other attempt that did not buy a ticket starts again as soon as the browser closes. Booking starts 23 hours, 59 minutes, and 30 seconds before departure, the same moment as the weekly script.
 
 From the project directory, with the virtual environment active:
 

@@ -12,12 +12,13 @@ import time
 import traceback
 from datetime import datetime, timedelta
 from types import FrameType
+from typing import Literal
 
 from dotenv import load_dotenv
 
 from book_once import book
 from closed import clear_closed_wake, drop_past, load_closed, remember, wait_closed_wake
-from telegram_bot import forget_notices, listen_schedule, notify, notify_hourly
+from telegram_bot import forget_notices, listen_schedule, notify_hourly, report
 from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, retry_delay, schedule_notice, travel_date
 
 load_dotenv()
@@ -177,6 +178,25 @@ def route_notice(origin: str, destination: str, departure: datetime) -> str:
     )
 
 
+def retry_decision(outcome: str) -> tuple[bool, Literal["failed", "no-seats"], str]:
+    """Decide the pause and the notice for one failed attempt.
+
+    Args:
+        outcome: failed when the attempt raised. sem-lugares when CP
+            opened that page. Any other value is a no-seat result.
+
+    Returns:
+        Whether the next attempt starts at once, the notice kind, and
+        the reason for retry_notice. Only sem-lugares waits out
+        check_interval_minutes.
+    """
+    if outcome == "failed":
+        return True, "failed", ""
+    if outcome == "sem-lugares":
+        return False, "no-seats", "sem-lugares"
+    return True, "no-seats", outcome
+
+
 def retry_notice(kind: str, line: str, when: datetime, reason: str = "") -> str:
     """Return the notice for an attempt that will be tried again.
 
@@ -202,29 +222,6 @@ def retry_notice(kind: str, line: str, when: datetime, reason: str = "") -> str:
     else:
         head = "Мест нет"
     return f"{head}: {line}. Следующая попытка {when:%Y-%m-%d %H:%M}."
-
-
-def _trip_line(trip: Trip, departure: datetime) -> str:
-    """Return the route and departure shown in a notice.
-
-    Args:
-        trip: Scheduled origin, destination, and weekday.
-        departure: This occurrence in Europe/Lisbon.
-
-    Returns:
-        Origin, destination, travel date, and departure time.
-    """
-    return route_notice(trip.origin, trip.destination, departure)
-
-
-def _report(text: str) -> None:
-    """Print a notice and send the same text to Telegram.
-
-    Args:
-        text: Notice body.
-    """
-    print(f"{text}\n")
-    notify(text)
 
 
 def _close(
@@ -284,6 +281,35 @@ def _pause(
     return moment
 
 
+def _schedule_retry(
+    path: str,
+    retry_after: dict[datetime, datetime],
+    notified: dict[tuple[datetime, str], datetime],
+    departure: datetime,
+    line: str,
+    outcome: str,
+) -> None:
+    """Set the next attempt and print it.
+
+    The pause and the notice come from retry_decision. The check interval
+    is used only after sem-lugares.
+
+    Args:
+        path: Path to the schedule JSON file.
+        retry_after: Earliest moment when a failed departure may be tried again.
+        notified: Last time each departure and notice kind was sent.
+        departure: Train departure to retry.
+        line: Route text shown in the notice.
+        outcome: failed when the attempt raised. sem-lugares when CP
+            opened that page. Any other value is a no-seat result.
+    """
+    immediate, kind, reason = retry_decision(outcome)
+    when = _pause(path, retry_after, departure, immediate=immediate)
+    text = retry_notice(kind, line, when, reason)
+    print(f"{text}\n")
+    notify_hourly(notified, departure, kind, text)
+
+
 def run(path: str) -> None:
     """Book each upcoming trip from the schedule, one at a time.
 
@@ -317,9 +343,9 @@ def run(path: str) -> None:
             raise SystemExit("В расписании нет рейсов.")
         planned.sort(key=lambda item: item[0])
         attempt_at, departure, trip = planned[0]
-        line = _trip_line(trip, departure)
+        line = route_notice(trip.origin, trip.destination, departure)
         if departure not in retry_after:
-            _report(
+            report(
                 f"Следующее бронирование: {line}.\n"
                 f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.\n"
                 f"Процесс бронирования будет начат {attempt_at:%Y-%m-%d %H:%M}."
@@ -328,7 +354,7 @@ def run(path: str) -> None:
             retry_after.pop(departure, None)
             continue
         if departure not in retry_after:
-            _report(f"Бронирование началось: {line}.")
+            report(f"Бронирование началось: {line}.")
         try:
             status, detail = book(
                 travel_date(departure),
@@ -342,10 +368,7 @@ def run(path: str) -> None:
             if _skipped_during_attempt(departure, closed, closed_path):
                 retry_after.pop(departure, None)
                 continue
-            when = _pause(path, retry_after, departure, immediate=True)
-            text = retry_notice("failed", line, when)
-            print(f"{text}\n")
-            notify_hourly(notified, departure, "failed", text)
+            _schedule_retry(path, retry_after, notified, departure, line, "failed")
             continue
         if status == "skipped":
             retry_after.pop(departure, None)
@@ -353,15 +376,15 @@ def run(path: str) -> None:
             continue
         if status == "missing":
             _close(closed, retry_after, departure, "missing", closed_path)
-            _report(f"Поезда нет в расписании: {line}. Попытка пропущена.")
+            report(f"Поезда нет в расписании: {line}. Попытка пропущена.")
             continue
         if status == "purchased":
             _close(closed, retry_after, departure, "purchased", closed_path)
-            _report(f"Куплено: {line}.")
+            report(f"Куплено: {line}.")
             continue
         if status == "unconfirmed":
             _close(closed, retry_after, departure, "unconfirmed", closed_path)
-            _report(
+            report(
                 f"Confirmar нажат, страница успеха не открылась: {line}.\n"
                 f"{detail}\n"
                 "Повтора не будет."
@@ -370,10 +393,7 @@ def run(path: str) -> None:
         if _skipped_during_attempt(departure, closed, closed_path):
             retry_after.pop(departure, None)
             continue
-        when = _pause(path, retry_after, departure, immediate=detail != "sem-lugares")
-        text = retry_notice("no-seats", line, when, detail)
-        print(f"{text}\n")
-        notify_hourly(notified, departure, "no-seats", text)
+        _schedule_retry(path, retry_after, notified, departure, line, detail)
 
 
 def main() -> None:
@@ -390,19 +410,19 @@ def main() -> None:
         args=(os.getenv("SCHEDULE_PATH", "schedule.json"),),
         daemon=True,
     ).start()
-    _report("Скрипт запущен.")
+    report("Скрипт запущен.")
     schedule_path = os.getenv("SCHEDULE_PATH", "schedule.json")
-    _report(schedule_notice(schedule_path, load_closed(os.getenv("CLOSED_PATH", "closed.json")), datetime.now(LISBON)))
+    report(schedule_notice(schedule_path, load_closed(os.getenv("CLOSED_PATH", "closed.json")), datetime.now(LISBON)))
     try:
         run(os.getenv("SCHEDULE_PATH", "schedule.json"))
     except KeyboardInterrupt:
-        _report("Скрипт остановлен.")
+        report("Скрипт остановлен.")
     except SystemExit as error:
-        _report(str(error) or "Скрипт остановлен.")
+        report(str(error) or "Скрипт остановлен.")
         raise
     except Exception:
         traceback.print_exc()
-        _report("Скрипт упал.")
+        report("Скрипт упал.")
         raise
 
 

@@ -7,7 +7,7 @@ the seats, then stops. It does not open payment and does not press Confirmar.
 """
 
 import traceback
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from playwright.sync_api import Page, sync_playwright
 
@@ -354,8 +354,10 @@ def _reach_seat_map(
     departure_station: str,
     arrival_station: str,
     departure: str,
-) -> bool:
+) -> Literal["ready", "missing", "no-seats"]:
     """Sign in and stop on the seat map, before any seat is saved.
+
+    A missing train and the sem-lugares page are printed here.
 
     Args:
         page: Empty browser page.
@@ -366,19 +368,17 @@ def _reach_seat_map(
         departure: Departure time as HH:MM.
 
     Returns:
-        True when the seat map is open. False when the train is missing
-        or CP shows the no-seat page.
+        ready when the seat map is open. missing when that departure is
+        not listed. no-seats when CP shows the page without a seat map.
     """
     opened = open_seat_map(
         page, account, start_date, departure_station, arrival_station, departure
     )
     if opened == "missing":
         print("Поезда нет в списке. Confirmar не нажимался.\n")
-        return False
-    if opened == "no-seats":
+    elif opened == "no-seats":
         print("CP не открыл места. Confirmar не нажимался.\n")
-        return False
-    return True
+    return opened
 
 
 def preview_two(
@@ -409,9 +409,9 @@ def preview_two(
         first_page = first_browser.new_context(locale="pt-PT").new_page()
         second_page = second_browser.new_context(locale="pt-PT").new_page()
         try:
-            if not _reach_seat_map(
+            if _reach_seat_map(
                 first_page, first, start_date, departure_station, arrival_station, departure
-            ):
+            ) != "ready":
                 return
             _open_editor(first_page)
             pair = find_seat_pair(first_page)
@@ -424,9 +424,9 @@ def preview_two(
             )
             if not _save_open_seat(first_page, pair.carriage, pair.first.number):
                 return
-            if not _reach_seat_map(
+            if _reach_seat_map(
                 second_page, second, start_date, departure_station, arrival_station, departure
-            ):
+            ) != "ready":
                 return
             _open_editor(second_page)
             print(f"Сохраняем место пассажира 2: {pair.second.number}.\n")
@@ -502,14 +502,12 @@ def buy_passenger(
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_context(locale="pt-PT").new_page()
         try:
-            opened = open_seat_map(
+            opened = _reach_seat_map(
                 page, account, start_date, departure_station, arrival_station, departure
             )
             if opened == "no-seats":
-                print("CP не открыл места. Confirmar не нажимался.\n")
                 return "no-seats", None
             if opened != "ready":
-                print("Поезда нет в списке. Confirmar не нажимался.\n")
                 return "failed", None
             assigned = confirm_assigned_seat(page)
             if assigned is not None:

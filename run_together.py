@@ -18,8 +18,8 @@ from typing import Literal, NamedTuple
 
 from book_once import load_account
 from book_pair import buy_passenger, preview_two
-from run_schedule import retry_notice, route_notice, wait_until
-from telegram_bot import forget_notices, notify, notify_hourly
+from run_schedule import retry_decision, retry_notice, route_notice, wait_until
+from telegram_bot import forget_notices, notify, notify_hourly, report
 from trips import LISBON, STATIONS, opens_at
 
 Passenger = Literal["person1", "person2"]
@@ -339,9 +339,7 @@ def report_next(
         retry_after: Earliest moment when a failed trip may be tried again,
             keyed by trip_key.
     """
-    text = next_booking_text(trips, records, datetime.now(LISBON), retry_after)
-    print(f"{text}\n")
-    notify(text)
+    report(next_booking_text(trips, records, datetime.now(LISBON), retry_after))
 
 
 def _step_line(step: NextStep) -> str:
@@ -463,25 +461,28 @@ def _buy_one(step: NextStep, record: TripRecord) -> str:
 
 def _schedule_retry(
     step: NextStep,
-    pause: timedelta,
+    interval: timedelta,
     retry_after: dict[str, datetime],
     notified: dict[tuple[datetime, str], datetime],
-    kind: str,
+    outcome: str,
 ) -> None:
     """Set when this trip is tried again and print that moment.
 
+    The pause and the notice come from retry_decision. The check interval
+    is used only after sem-lugares.
+
     Args:
         step: The trip and the passenger that was not bought.
-        pause: Time before the next attempt. Zero starts it as soon as
-            this one ends. The check interval is used after sem-lugares.
+        interval: check_interval_minutes from the trip list.
         retry_after: Earliest moment when a failed trip may be tried again,
             keyed by trip_key. This function writes the next moment.
         notified: Last time each departure and notice kind was sent.
-        kind: failed or no-seats. no-seats means CP showed sem-lugares.
+        outcome: failed when the attempt raised or no seat was saved.
+            sem-lugares when CP opened that page.
     """
-    moment = datetime.now(LISBON) + pause
+    immediate, kind, reason = retry_decision(outcome)
+    moment = datetime.now(LISBON) if immediate else datetime.now(LISBON) + interval
     retry_after[step.key] = moment
-    reason = "sem-lugares" if kind == "no-seats" else ""
     text = retry_notice(kind, _step_line(step), moment, reason)
     print(f"{text}\n")
     notify_hourly(notified, step.trip.departure, kind, text)
@@ -529,16 +530,11 @@ def buy(path: str) -> None:
             continue
         try:
             status = _buy_one(step, record)
-        except SystemExit as error:
-            if str(error).startswith("В .env нет"):
+        except (Exception, SystemExit) as error:
+            if isinstance(error, SystemExit) and str(error).startswith("В .env нет"):
                 raise
             traceback.print_exc()
-            _schedule_retry(step, timedelta(0), retry_after, notified, "failed")
-            save_state(state_path, records)
-            continue
-        except Exception:
-            traceback.print_exc()
-            _schedule_retry(step, timedelta(0), retry_after, notified, "failed")
+            _schedule_retry(step, pause, retry_after, notified, "failed")
             save_state(state_path, records)
             continue
         save_state(state_path, records)
@@ -564,9 +560,9 @@ def buy(path: str) -> None:
             report_next(trips, records, retry_after)
             continue
         if status == "no-seats":
-            _schedule_retry(step, pause, retry_after, notified, "no-seats")
+            _schedule_retry(step, pause, retry_after, notified, "sem-lugares")
             continue
-        _schedule_retry(step, timedelta(0), retry_after, notified, "failed")
+        _schedule_retry(step, pause, retry_after, notified, "failed")
 
 
 def main() -> None:
