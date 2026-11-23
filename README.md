@@ -66,13 +66,17 @@ Booking starts 23 hours, 59 minutes, and 30 seconds before departure. A Monday 0
 
 `stop_minutes_before` ends retries for that departure. `check_interval_minutes` is the pause after the sem-lugares page. Any other failed attempt starts again as soon as the browser closes. A different departure is not held behind the sem-lugares pause. A finished purchase, a departure that was not listed, and a confirmation whose success page did not open are written to the closed file until that train has left. Restarting the process keeps them. The weekly lines in `schedule.json` are never deleted.
 
+## One-off trip
+
+The Telegram menu has a button, `Добавить разовую поездку`. The next message is one line: the travel date, origin, destination, and departure time, as in `2026-11-28 Porto Lisbon 09:15`. The stations are `Porto` and `Lisbon`. The trip is saved in the file named by `ONCE_PATH`, or in `once.json` when that variable is unset. Sale opens 23 hours, 59 minutes, and 30 seconds before departure, and the weekly `stop_minutes_before` ends retries. The trip appears in `Посмотреть расписание`. `Пропустить поездку` closes it the same way as a weekly departure. The saved line stays in the file.
+
 ## Docker
 
 `Dockerfile` builds an image from the Playwright Python image `v1.64.0-noble`. Noble is Ubuntu 24.04 and includes Python 3.12, which the pinned packages require. The Playwright version matches `requirements.txt`, and the image already contains Chromium. The container command is `python run_schedule.py`. `.dockerignore` keeps `.env`, `.venv`, `local/`, and the root `closed.json` out of the image.
 
 `docker-compose.yml` runs one service. `restart: unless-stopped` starts it again after a crash or a server reboot, and leaves it stopped after `docker compose stop`. `docker compose start` runs the script again. No incoming ports are required.
 
-Compose sets `SCHEDULE_PATH=/app/schedule.json` and `CLOSED_PATH=/data/closed.json`. Those two values replace the paths in `.env`. The host file `schedule.json` is mounted read-only at `/app/schedule.json`. Closed departures are stored in `data/closed.json` on the host, mounted at `/data`. Docker creates the `data` directory on the first start. The script creates `closed.json` the first time it closes a departure. Copy an existing root `closed.json` to `data/closed.json` before that first start. An empty file lets the container buy a ticket that was already bought.
+Compose sets `SCHEDULE_PATH=/app/schedule.json`, `CLOSED_PATH=/data/closed.json`, and `ONCE_PATH=/data/once.json`. Those values replace the paths in `.env`. The host file `schedule.json` is mounted read-only at `/app/schedule.json`. Closed departures are stored in `data/closed.json` on the host, and one-off trips in `data/once.json`. Both files live under `data`, which is mounted at `/data`. Docker creates the `data` directory on the first start. The script creates `closed.json` the first time it closes a departure, and `once.json` the first time a one-off trip is saved. Copy an existing root `closed.json` to `data/closed.json` before that first start. An empty file lets the container buy a ticket that was already bought.
 
 From the project directory, with `.env` and `schedule.json` present:
 

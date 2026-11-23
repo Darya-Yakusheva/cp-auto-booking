@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 
 from book_once import book
 from closed import clear_closed_wake, drop_past, load_closed, remember, wait_closed_wake
-from telegram_bot import forget_notices, listen_schedule, notify_hourly, report
+from telegram_bot import forget_notices, listen_schedule, load_once, notify_hourly, report
 from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, retry_delay, schedule_notice, travel_date
 
 load_dotenv()
@@ -42,13 +42,16 @@ def _skipped_while_waiting(
     departure: datetime,
     closed: dict[datetime, str],
     closed_path: str,
+    schedule_path: str,
 ) -> bool:
     """Wait until the attempt, unless this departure was closed while waiting.
 
-    The wait sleeps until the attempt. A skip wakes it at once, and the
-    closed file is read then. The file is also read once when the attempt
-    time arrives. Every read replaces closed, so a skip of another
-    departure is kept for the following loop.
+    The wait sleeps until the attempt. A skip or a saved one-off trip wakes
+    it at once, and the closed file is read then. The file is also read
+    once when the attempt time arrives. Every read replaces closed, so a
+    skip of another departure is kept for the following loop. A one-off
+    whose sale starts before this attempt ends the wait so the queue can
+    be read again.
 
     Args:
         attempt_at: When this booking may start.
@@ -56,12 +59,16 @@ def _skipped_while_waiting(
         closed: Departures that must not be booked again, with the reason.
             Replaced with the file contents on every read.
         closed_path: Path to the closed JSON file.
+        schedule_path: Path to the schedule JSON file. Its stop window
+            decides which one-off trips are still bookable.
 
     Returns:
-        True when the departure is in the closed file and must not be booked.
+        True when this departure is closed, or a one-off trip should be
+        booked before this attempt.
 
     Raises:
-        SystemExit: The closed file exists but cannot be read.
+        SystemExit: The closed file or the one-off file exists but cannot
+            be read.
     """
     while True:
         remaining = (attempt_at - datetime.now(LISBON)).total_seconds()
@@ -73,8 +80,21 @@ def _skipped_while_waiting(
         closed.update(fresh)
         if departure in closed:
             return True
-        if (attempt_at - datetime.now(LISBON)).total_seconds() <= 0:
+        now = datetime.now(LISBON)
+        if (attempt_at - now).total_seconds() <= 0:
             return False
+        weekly = load_trips(schedule_path)
+        stop = weekly[0].stop_minutes_before if weekly else 0
+        for once_at, _origin, _destination in load_once(os.getenv("ONCE_PATH", "once.json")):
+            if once_at <= now or once_at in closed:
+                continue
+            if once_at - now <= timedelta(minutes=stop):
+                continue
+            sale_opens = opens_at(once_at)
+            if sale_opens < now:
+                sale_opens = now
+            if sale_opens < attempt_at:
+                return True
 
 
 def _skipped_during_attempt(
@@ -122,12 +142,16 @@ def _upcoming(
         retry_after: Earliest moment when a failed departure may be tried again.
 
     Returns:
-        One row per schedule slot. A closed departure, or one inside the
-        stop window, is replaced by the same slot next week. A departure
-        waiting out its retry pause is not due before that pause ends.
+        One row per schedule slot, then one row per saved one-off trip
+        that can still be booked. A closed weekly departure, or one inside
+        the stop window, is replaced by the same slot next week. A one-off
+        in that state is left out and is not moved to next week. A
+        departure waiting out its retry pause is not due before that pause
+        ends.
     """
     planned = []
-    for trip in load_trips(path):
+    weekly = load_trips(path)
+    for trip in weekly:
         departure = next_departure(trip, now)
         while departure in closed or departure - now <= timedelta(minutes=trip.stop_minutes_before):
             departure = next_departure(trip, departure)
@@ -138,6 +162,34 @@ def _upcoming(
         if attempt_at < sale_opens:
             attempt_at = sale_opens
         planned.append((attempt_at, departure, trip))
+    stop = weekly[0].stop_minutes_before if weekly else 0
+    for departure, origin, destination in load_once(os.getenv("ONCE_PATH", "once.json")):
+        if departure <= now or departure in closed:
+            continue
+        if departure - now <= timedelta(minutes=stop):
+            continue
+        if any(
+            item[1] == departure and item[2].origin == origin and item[2].destination == destination
+            for item in planned
+        ):
+            continue
+        sale_opens = opens_at(departure)
+        if sale_opens < now:
+            sale_opens = now
+        attempt_at = retry_after.get(departure, sale_opens)
+        if attempt_at < sale_opens:
+            attempt_at = sale_opens
+        planned.append((
+            attempt_at,
+            departure,
+            Trip(
+                weekday=departure.weekday(),
+                origin=origin,
+                destination=destination,
+                departure=departure.time().replace(microsecond=0),
+                stop_minutes_before=stop,
+            ),
+        ))
     return planned
 
 
@@ -350,8 +402,9 @@ def run(path: str) -> None:
                 f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.\n"
                 f"Процесс бронирования будет начат {attempt_at:%Y-%m-%d %H:%M}."
             )
-        if _skipped_while_waiting(attempt_at, departure, closed, closed_path):
-            retry_after.pop(departure, None)
+        if _skipped_while_waiting(attempt_at, departure, closed, closed_path, path):
+            if departure in closed:
+                retry_after.pop(departure, None)
             continue
         if departure not in retry_after:
             report(f"Бронирование началось: {line}.")

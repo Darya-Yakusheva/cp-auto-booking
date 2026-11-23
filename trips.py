@@ -6,6 +6,7 @@ Each configured day is combined with whichever of the morning and evening slots 
 """
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -215,13 +216,59 @@ def skippable(
         now: Current moment. Converted to Europe/Lisbon.
 
     Returns:
-        Departure and trip pairs in schedule order, morning before evening.
-        A closed departure, or one inside the stop window, is replaced by
-        the same slot next week.
+        Departure and trip pairs, earliest departure first. A closed
+        departure, or one inside the stop window, is replaced by the
+        same slot next week.
     """
     rows: list[tuple[datetime, Trip]] = []
     for trip in load_trips(path):
         rows.append((next_open(trip, closed, now), trip))
+    rows.sort(key=lambda item: item[0])
+    return rows
+
+
+def cancellable(
+    path: str,
+    closed: dict[datetime, str],
+    now: datetime,
+) -> list[tuple[datetime, Trip]]:
+    """Return weekly and one-off trips that can still be skipped.
+
+    Args:
+        path: Path to the schedule JSON file.
+        closed: Departures that must not be booked again, with the reason.
+        now: Current moment. Converted to Europe/Lisbon.
+
+    Returns:
+        Departure and trip pairs, earliest first. A past, closed, or
+        stopped one-off trip is left out. A one-off that matches a weekly
+        departure is left out too.
+    """
+    from telegram_bot import load_once
+
+    now = now.astimezone(LISBON)
+    rows = skippable(path, closed, now)
+    seen = {(departure, trip.origin, trip.destination) for departure, trip in rows}
+    weekly = load_trips(path)
+    stop = weekly[0].stop_minutes_before if weekly else 0
+    for departure, origin, destination in load_once(os.getenv("ONCE_PATH", "once.json")):
+        if departure <= now or departure in closed:
+            continue
+        if departure - now <= timedelta(minutes=stop):
+            continue
+        if (departure, origin, destination) in seen:
+            continue
+        rows.append((
+            departure,
+            Trip(
+                weekday=departure.weekday(),
+                origin=origin,
+                destination=destination,
+                departure=departure.time().replace(microsecond=0),
+                stop_minutes_before=stop,
+            ),
+        ))
+    rows.sort(key=lambda item: item[0])
     return rows
 
 
@@ -277,22 +324,58 @@ def schedule_notice(path: str, closed: dict[datetime, str], now: datetime) -> st
 
     Returns:
         The standing weekly timetable, then one line for each next trip
-        that can still be booked. Closed departures that have not left yet
-        follow in their own section. A file with no closed departures omits
-        that section.
+        that can still be booked, weekly and one-off together, earliest
+        first. A past, closed, or stopped one-off trip is left out.
+        Closed departures that have not left yet follow in their own
+        section. A closed one-off trip keeps the route saved for it.
+        A file with no closed departures omits that section.
     """
+    from telegram_bot import load_once
+
     now = now.astimezone(LISBON)
-    lines = [regular_schedule(path), "", "Ближайшие рейсы:"]
-    for departure, trip in skippable(path, closed, now):
-        lines.append(occurrence_text(trip, departure))
+    open_trips = skippable(path, closed, now)
+    rows: list[tuple[datetime, str]] = [
+        (departure, occurrence_text(trip, departure))
+        for departure, trip in open_trips
+    ]
+    weekly = {(departure, trip.origin, trip.destination) for departure, trip in open_trips}
     trips = load_trips(path)
+    stop = trips[0].stop_minutes_before if trips else 0
+    for departure, origin, destination in load_once(os.getenv("ONCE_PATH", "once.json")):
+        if departure <= now or departure in closed:
+            continue
+        if departure - now <= timedelta(minutes=stop):
+            continue
+        if (departure, origin, destination) in weekly:
+            continue
+        shown = (
+            f"{WEEKDAYS[departure.weekday()][1]} {departure:%d.%m}. "
+            f"{origin} → {destination}, {departure:%H:%M}"
+        )
+        rows.append((departure, shown))
+    rows.sort(key=lambda item: item[0])
+    lines = [regular_schedule(path), "", "Ближайшие рейсы:"]
+    for _departure, shown in rows:
+        lines.append(shown)
+    once = {
+        departure: (origin, destination)
+        for departure, origin, destination in load_once(os.getenv("ONCE_PATH", "once.json"))
+    }
     closed_lines = []
     for departure, reason in sorted(closed.items()):
         moment = departure.astimezone(LISBON)
         if moment <= now:
             continue
-        trip = _trip_at(trips, moment)
-        shown = occurrence_text(trip, moment) if trip is not None else f"{moment:%d.%m %H:%M}"
+        stations = once.get(moment)
+        if stations is not None:
+            origin, destination = stations
+            shown = (
+                f"{WEEKDAYS[moment.weekday()][1]} {moment:%d.%m}. "
+                f"{origin} → {destination}, {moment:%H:%M}"
+            )
+        else:
+            trip = _trip_at(trips, moment)
+            shown = occurrence_text(trip, moment) if trip is not None else f"{moment:%d.%m %H:%M}"
         closed_lines.append(f"{shown}, {_CLOSED_REASON.get(reason, reason)}")
     if closed_lines:
         lines.extend(["", "Закрытые:", *closed_lines])

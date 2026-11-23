@@ -9,13 +9,16 @@ from datetime import datetime
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 
-from trips import occurrence_text, skippable
+from trips import cancellable, occurrence_text
 
 SCHEDULE_BUTTON = "Посмотреть расписание"
 """str: Reply-keyboard label that asks for the weekly timetable."""
 
 SKIP_BUTTON = "Пропустить поездку"
 """str: Reply-keyboard label that opens the list of trips to skip."""
+
+ONCE_BUTTON = "Добавить разовую поездку"
+"""str: Reply-keyboard label that starts a trip outside the weekly schedule."""
 
 SKIP_BACK = "Назад"
 """str: Inline button that closes the skip list and leaves the main menu."""
@@ -28,11 +31,12 @@ def menu_keyboard() -> ReplyKeyboardMarkup:
     """Return the reply keyboard shown under the message field.
 
     Returns:
-        The schedule button and the skip button, each on its own row.
-        They stay under the field and do not cover half of the screen.
+        The schedule button, the skip button, and the one-off trip button,
+        each on its own row. They stay under the field and do not cover
+        half of the screen.
     """
     keyboard = ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, row_width=1)
-    keyboard.add(SCHEDULE_BUTTON, SKIP_BUTTON)
+    keyboard.add(SCHEDULE_BUTTON, SKIP_BUTTON, ONCE_BUTTON)
     return keyboard
 
 
@@ -54,7 +58,7 @@ def skip_keyboard(
         The last button closes this list.
     """
     keyboard = InlineKeyboardMarkup(row_width=1)
-    for departure, trip in skippable(path, closed, now):
+    for departure, trip in cancellable(path, closed, now):
         keyboard.add(
             InlineKeyboardButton(
                 occurrence_text(trip, departure),

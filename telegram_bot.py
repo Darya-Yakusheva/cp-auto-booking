@@ -6,8 +6,10 @@ project .env file into that environment. os.getenv then reads one variable.
 The same notice goes to the user chat and, when set, to the admin chat.
 """
 
+import json
 import os
-from datetime import datetime, timedelta
+import threading
+from datetime import date, datetime, time, timedelta
 
 import telebot
 from dotenv import load_dotenv
@@ -15,6 +17,7 @@ from telebot.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from closed import load_closed, remember, wake_closed_wait
 from telegram_keyboards import (
+    ONCE_BUTTON,
     SCHEDULE_BUTTON,
     SKIP_BACK_DATA,
     SKIP_BUTTON,
@@ -22,7 +25,7 @@ from telegram_keyboards import (
     menu_keyboard,
     skip_keyboard,
 )
-from trips import LISBON, occurrence_text, schedule_notice, skippable
+from trips import LISBON, STATIONS, cancellable, occurrence_text, schedule_notice
 
 load_dotenv()
 
@@ -34,6 +37,9 @@ REQUEST_TIMEOUT = 5
 
 _warned = False
 _bot: telebot.TeleBot | None = None
+_once_waiting: set[str] = set()
+_once_lock = threading.Lock()
+"""Lock: One read-and-write of the one-off trip file at a time."""
 
 
 def _client() -> telebot.TeleBot | None:
@@ -131,6 +137,175 @@ def forget_notices(sent: dict[tuple[datetime, str], datetime], now: datetime) ->
             del sent[(departure, kind)]
 
 
+def parse_once(text: str) -> tuple[date, str, str, time] | None:
+    """Read one one-off trip from a chat line.
+
+    Args:
+        text: Date, origin, destination, and clock time, separated by
+            spaces, as in the prompt. The stations are Porto or Lisbon.
+
+    Returns:
+        The travel date, origin, destination, and clock time. None when
+        the line has a different shape, an unknown station, or the same
+        station at both ends.
+    """
+    parts = text.split()
+    if len(parts) != 4:
+        return None
+    raw_date, origin, destination, raw_clock = parts
+    if origin not in STATIONS or destination not in STATIONS or origin == destination:
+        return None
+    try:
+        travel = date.fromisoformat(raw_date)
+        clock = time.fromisoformat(raw_clock)
+    except ValueError:
+        return None
+    return travel, origin, destination, clock
+
+
+def save_once(travel: date, origin: str, destination: str, clock: time) -> None:
+    """Store one trip that is not in the weekly schedule.
+
+    A trip with the same departure moment replaces the earlier one.
+    A scheduler waiting for a later trip wakes after the write.
+
+    Args:
+        travel: Travel date.
+        origin: Departure station name, Porto or Lisbon.
+        destination: Arrival station name, Porto or Lisbon.
+        clock: Departure time.
+
+    Raises:
+        SystemExit: The one-off file cannot be read or written.
+    """
+    path = os.getenv("ONCE_PATH", "once.json")
+    departure = datetime(
+        travel.year,
+        travel.month,
+        travel.day,
+        clock.hour,
+        clock.minute,
+        tzinfo=LISBON,
+    )
+    with _once_lock:
+        saved: dict[str, dict[str, str]] = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as once_file:
+                    loaded = json.load(once_file)
+            except (OSError, json.JSONDecodeError) as error:
+                raise SystemExit(f"Не удалось прочитать {path}: {error}") from error
+            if not isinstance(loaded, dict):
+                raise SystemExit(f"Файл {path} должен содержать объект с поездками.")
+            saved = loaded
+        saved[departure.isoformat()] = {"origin": origin, "destination": destination}
+        temporary = f"{path}.tmp"
+        try:
+            with open(temporary, "w", encoding="utf-8") as once_file:
+                json.dump(saved, once_file, ensure_ascii=False, indent=2, sort_keys=True)
+                once_file.write("\n")
+                once_file.flush()
+                os.fsync(once_file.fileno())
+            os.replace(temporary, path)
+        except OSError as error:
+            raise SystemExit(f"Не удалось записать {path}: {error}") from error
+    wake_closed_wait()
+
+
+def load_once(path: str) -> list[tuple[datetime, str, str]]:
+    """Return one-off trips saved from Telegram.
+
+    Args:
+        path: Path to the one-off JSON file. A missing file is an empty list.
+
+    Returns:
+        Departure in Europe/Lisbon, origin, and destination, earliest first.
+
+    Raises:
+        SystemExit: The file exists but is not a map of departures to stations.
+    """
+    if not os.path.exists(path):
+        return []
+    with _once_lock:
+        try:
+            with open(path, encoding="utf-8") as once_file:
+                loaded = json.load(once_file)
+        except (OSError, json.JSONDecodeError) as error:
+            raise SystemExit(f"Не удалось прочитать {path}: {error}") from error
+    if not isinstance(loaded, dict):
+        raise SystemExit(f"Файл {path} должен содержать объект с поездками.")
+    rows: list[tuple[datetime, str, str]] = []
+    for raw_departure, trip in loaded.items():
+        if not isinstance(trip, dict):
+            raise SystemExit(f"Файл {path} содержит неверную поездку {raw_departure}.")
+        origin = trip.get("origin")
+        destination = trip.get("destination")
+        if origin not in STATIONS or destination not in STATIONS or origin == destination:
+            raise SystemExit(f"Файл {path} содержит неверные станции для {raw_departure}.")
+        try:
+            departure = datetime.fromisoformat(raw_departure).astimezone(LISBON)
+        except (TypeError, ValueError):
+            raise SystemExit(f"Файл {path} содержит неверную дату {raw_departure}.") from None
+        rows.append((departure, origin, destination))
+    rows.sort(key=lambda item: item[0])
+    return rows
+
+
+def ask_once(chat_id: int | str) -> None:
+    """Ask for one trip that is not in the weekly schedule.
+
+    The next text from this chat is read as the trip line.
+
+    Args:
+        chat_id: User chat that pressed the one-off button.
+    """
+    client = _client()
+    if client is None:
+        return
+    try:
+        client.send_message(
+            chat_id,
+            "Напишите дату, откуда, куда и время как в примере:\n2026-11-28 Porto Lisbon 09:15",
+            timeout=REQUEST_TIMEOUT,
+        )
+    except (Exception, SystemExit):
+        report("Не удалось запросить разовую поездку.")
+        return
+    _once_waiting.add(str(chat_id))
+
+
+def read_once(message: Message) -> None:
+    """Reply to the trip line that follows the one-off prompt.
+
+    A line that does not parse leaves the chat waiting for another try.
+
+    Args:
+        message: The next text from the user chat.
+    """
+    client = _client()
+    if client is None or message.text is None:
+        return
+    parsed = parse_once(message.text)
+    if parsed is None:
+        reply = "Не разобрал. Напишите как в примере:\n2026-11-28 Porto Lisbon 09:15"
+    else:
+        travel, origin, destination, clock = parsed
+        try:
+            save_once(travel, origin, destination, clock)
+        except SystemExit:
+            reply = "Не удалось записать разовую поездку."
+        else:
+            _once_waiting.discard(str(message.chat.id))
+            reply = (
+                f"Разовая поездка: {travel.isoformat()} {origin} → {destination}, "
+                f"{clock:%H:%M}."
+            )
+    try:
+        client.send_message(message.chat.id, reply, timeout=REQUEST_TIMEOUT)
+    except (Exception, SystemExit):
+        report("Не удалось ответить на разовую поездку.")
+
+
 def show_skips(path: str, chat_id: int | str) -> None:
     """Send the skip list to one chat.
 
@@ -192,7 +367,7 @@ def ask_skip(path: str, call: CallbackQuery) -> None:
         client.answer_callback_query(call.id)
         departure = datetime.fromisoformat(call.data.removeprefix("skip:"))
         closed = load_closed(os.getenv("CLOSED_PATH", "closed.json"))
-        rows = skippable(path, closed, datetime.now(LISBON))
+        rows = cancellable(path, closed, datetime.now(LISBON))
         trip = next((item for moment, item in rows if moment == departure), None)
         if trip is None:
             report("Этот рейс уже нельзя пропустить.")
@@ -224,7 +399,7 @@ def save_skip(path: str, call: CallbackQuery) -> None:
         departure = datetime.fromisoformat(call.data.removeprefix("skip-yes:")).astimezone(LISBON)
         closed_path = os.getenv("CLOSED_PATH", "closed.json")
         closed = load_closed(closed_path)
-        rows = skippable(path, closed, datetime.now(LISBON))
+        rows = cancellable(path, closed, datetime.now(LISBON))
         trip = next((item for moment, item in rows if moment == departure), None)
         if trip is None:
             report("Этот рейс уже нельзя пропустить.")
@@ -273,6 +448,22 @@ def listen_schedule(path: str) -> None:
     )
     def show_skip_list(message: Message) -> None:
         show_skips(path, message.chat.id)
+
+    @client.message_handler(
+        func=lambda message: str(message.chat.id) == user and message.text == ONCE_BUTTON,
+    )
+    def show_once(message: Message) -> None:
+        ask_once(message.chat.id)
+
+    @client.message_handler(
+        func=lambda message: (
+            str(message.chat.id) == user
+            and str(message.chat.id) in _once_waiting
+            and message.text not in (SCHEDULE_BUTTON, SKIP_BUTTON, ONCE_BUTTON)
+        ),
+    )
+    def take_once(message: Message) -> None:
+        read_once(message)
 
     @client.callback_query_handler(
         func=lambda call: (
