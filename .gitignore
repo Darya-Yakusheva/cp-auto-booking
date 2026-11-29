@@ -16,6 +16,7 @@ venv/
 # Local files
 data/**
 local/**
+.cursor/
 closed.json
 closed.json.tmp
 together.json

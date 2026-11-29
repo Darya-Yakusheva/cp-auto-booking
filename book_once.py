@@ -3,8 +3,8 @@ Book one CP train through the seat map.
 
 This script signs in, selects the requested departure, applies the Passe
 Ferroviário Verde, and prefers a forward seat with a socket that does not
-face another passenger. It confirms the purchase only when the total is
-€0.00 and stops when the purchase page does not open.
+face another passenger. It confirms the purchase only when every digit in
+the shown total is zero and stops when the purchase page does not open.
 """
 
 import os
@@ -754,24 +754,28 @@ def proceed_to_payment(page: Page) -> None:
 
 
 def confirm_purchase(page: Page) -> None:
-    """Confirm the purchase when the payable total is zero.
+    """Confirm the purchase when every shown total digit is zero.
 
     Args:
         page: Payment page with the final total.
 
     Raises:
-        SystemExit: The payable total is shown and is not exactly €0.00, so
-            Confirmar is not pressed.
+        SystemExit: The payable total is shown and not all of its digits are
+            zero, so Confirmar is not pressed.
     """
     page.get_by_role("button", name="Confirmar").wait_for(timeout=20_000)
     total = page.locator(".modal-container-card-info__total-value").last
     try:
         total.wait_for(timeout=10_000)
     except PlaywrightTimeoutError:
+        warning = "Итог не найден, Confirmar нажат без проверки суммы."
+        print(f"{warning}\n")
+        notify(warning)
         page.get_by_role("button", name="Confirmar").click()
         return
     shown = " ".join(total.inner_text().split())
-    if not re.fullmatch(r"0,00\s*€", shown):
+    digits = re.sub(r"\D", "", shown)
+    if not digits or set(digits) != {"0"}:
         raise SystemExit(f"Итог к оплате {shown}. Подтверждение не нажато.")
     page.get_by_role("button", name="Confirmar").click()
 
@@ -841,7 +845,8 @@ def complete_payment(page: Page) -> tuple[BookingStatus, str]:
         that page did not open.
 
     Raises:
-        SystemExit: The payable total is shown and is not exactly €0.00.
+        SystemExit: The payable total is shown and not all of its digits are
+            zero.
     """
     proceed_to_payment(page)
     confirm_purchase(page)
