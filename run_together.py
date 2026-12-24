@@ -20,7 +20,7 @@ from book_once import load_account
 from book_pair import buy_passenger, preview_two
 from run_schedule import retry_decision, retry_notice, route_notice, wait_until
 from telegram_bot import forget_notices, notify, notify_hourly, report
-from trips import LISBON, STATIONS, opens_at
+from trips import LISBON, STATIONS, moment_text, opens_at
 
 Passenger = Literal["person1", "person2"]
 """Literal: The passenger still waiting for a ticket."""
@@ -32,8 +32,8 @@ class ExactTrip:
 
     Attributes:
         departure: Departure moment in Europe/Lisbon.
-        origin: Station name, Porto or Lisbon.
-        destination: Station name, Porto or Lisbon.
+        origin: Station name, such as Porto Campanhã.
+        destination: Station name, such as Lisboa Santa Apolónia.
         stop_minutes_before: Minutes before departure when retries stop.
     """
 
@@ -51,7 +51,7 @@ def trip_key(trip: ExactTrip) -> str:
 
     Returns:
         Date, time, origin, and destination, separated by vertical bars.
-        The sample train is 2026-12-01|06:45|Porto|Lisbon.
+        The sample train is 2026-12-01|06:45|Porto Campanhã|Lisboa Santa Apolónia.
     """
     return (
         f"{trip.departure:%Y-%m-%d}|{trip.departure:%H:%M}"
@@ -315,14 +315,11 @@ def next_booking_text(
     if step is None:
         return "Все парные бронирования оформлены."
     who = "пассажир 1" if step.passenger == "person1" else "пассажир 2"
-    route = (
-        f"{step.trip.origin} → {step.trip.destination}, "
-        f"{step.trip.departure:%Y-%m-%d} в {step.trip.departure:%H:%M}"
-    )
+    route = route_notice(step.trip.origin, step.trip.destination, step.trip.departure)
     if step.when <= now:
         moment = "Можно покупать сейчас."
     else:
-        moment = f"Начнётся {step.when:%Y-%m-%d %H:%M}."
+        moment = f"Начнётся {moment_text(step.when)}."
     return f"Ближайшее бронирование: {who}, {route}. {moment}"
 
 
@@ -373,7 +370,7 @@ def announce_next(trips: list[ExactTrip], records: dict[str, TripRecord]) -> Nex
         return None
     who = "пассажира 1" if step.passenger == "person1" else "пассажира 2"
     wait_until(step.when)
-    print(f"Пора покупать {who}: {step.key}.\n")
+    print(f"Пора покупать {_step_line(step)}.\n")
     return step
 
 
@@ -386,7 +383,7 @@ def preview(path: str) -> None:
     """
     trip = load_exact(path)[0][0]
     print(
-        f"Просмотр без покупки: {trip_key(trip)}.\n"
+        f"Просмотр без покупки: {route_notice(trip.origin, trip.destination, trip.departure)}.\n"
         "Оплата и Confirmar не будут нажаты.\n"
     )
     preview_two(
@@ -519,10 +516,10 @@ def buy(path: str) -> None:
         record = records.setdefault(step.key, TripRecord())
         if step.when > now:
             if retry_after.get(step.key) != step.when:
-                print(f"Продажа откроется {step.when:%Y-%m-%d %H:%M}. Жду.\n")
+                print(f"Продажа откроется {moment_text(step.when)}. Жду.\n")
             wait_until(step.when)
         if attempt_at(step.trip, datetime.now(LISBON)) is None:
-            print(f"Время повторов вышло: {step.key}.\n")
+            print(f"Время повторов вышло: {_step_line(step)}.\n")
             record.closed = "stopped"
             retry_after.pop(step.key, None)
             save_state(state_path, records)
@@ -541,7 +538,7 @@ def buy(path: str) -> None:
         if status == "purchased":
             retry_after.pop(step.key, None)
             who = "1" if step.passenger == "person1" else "2"
-            print(f"Пассажир {who} куплен: {step.key}.\n")
+            print(f"Пассажир {who} куплен: {_step_line(step)}.\n")
             report_next(trips, records, retry_after)
             continue
         if status == "unconfirmed":

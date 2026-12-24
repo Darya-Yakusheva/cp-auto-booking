@@ -1,14 +1,14 @@
 {
   "days": ["monday", "thursday"],
   "morning": {
-    "origin": "Porto",
-    "destination": "Lisbon",
-    "departure": "06:45"
+    "origin": "Porto Campanhã",
+    "destination": "Lisboa Santa Apolónia",
+    "departure": "06:36"
   },
   "evening": {
-    "origin": "Lisbon",
-    "destination": "Porto",
-    "departure": "19:39"
+    "origin": "Lisboa Santa Apolónia",
+    "destination": "Porto Campanhã",
+    "departure": "19:30"
   },
   "stop_minutes_before": 15,
   "check_interval_minutes": 5

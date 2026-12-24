@@ -25,7 +25,7 @@ from telegram_keyboards import (
     menu_keyboard,
     skip_keyboard,
 )
-from trips import LISBON, STATIONS, cancellable, occurrence_text, schedule_notice
+from trips import LISBON, STATIONS, cancellable, moment_text, occurrence_text, schedule_notice
 
 load_dotenv()
 
@@ -141,8 +141,8 @@ def parse_once(text: str) -> tuple[date, str, str, time] | None:
     """Read one one-off trip from a chat line.
 
     Args:
-        text: Date, origin, destination, and clock time, separated by
-            spaces, as in the prompt. The stations are Porto or Lisbon.
+        text: Date, origin, destination, and clock time. Station names
+            may contain spaces and must match STATIONS exactly.
 
     Returns:
         The travel date, origin, destination, and clock time. None when
@@ -150,10 +150,23 @@ def parse_once(text: str) -> tuple[date, str, str, time] | None:
         station at both ends.
     """
     parts = text.split()
-    if len(parts) != 4:
+    if len(parts) < 4:
         return None
-    raw_date, origin, destination, raw_clock = parts
-    if origin not in STATIONS or destination not in STATIONS or origin == destination:
+    raw_date = parts[0]
+    raw_clock = parts[-1]
+    middle = " ".join(parts[1:-1])
+    origin = ""
+    destination = ""
+    for name in sorted(STATIONS, key=len, reverse=True):
+        prefix = f"{name} "
+        if not middle.startswith(prefix):
+            continue
+        rest = middle[len(prefix):]
+        if rest in STATIONS:
+            origin = name
+            destination = rest
+            break
+    if not origin or origin == destination:
         return None
     try:
         travel = date.fromisoformat(raw_date)
@@ -171,8 +184,8 @@ def save_once(travel: date, origin: str, destination: str, clock: time) -> None:
 
     Args:
         travel: Travel date.
-        origin: Departure station name, Porto or Lisbon.
-        destination: Arrival station name, Porto or Lisbon.
+        origin: Departure station name, such as Porto Campanhã.
+        destination: Arrival station name, such as Lisboa Santa Apolónia.
         clock: Departure time.
 
     Raises:
@@ -265,7 +278,8 @@ def ask_once(chat_id: int | str) -> None:
     try:
         client.send_message(
             chat_id,
-            "Напишите дату, откуда, куда и время как в примере:\n2026-11-28 Porto Lisbon 09:15",
+            "Напишите дату, откуда, куда и время как в примере:\n"
+            "2026-12-28 Porto Campanhã Lisboa Santa Apolónia 06:36",
             timeout=REQUEST_TIMEOUT,
         )
     except (Exception, SystemExit):
@@ -287,7 +301,10 @@ def read_once(message: Message) -> None:
         return
     parsed = parse_once(message.text)
     if parsed is None:
-        reply = "Не разобрал. Напишите как в примере:\n2026-11-28 Porto Lisbon 09:15"
+        reply = (
+            "Не разобрал. Напишите как в примере:\n"
+            "2026-12-28 Porto Campanhã Lisboa Santa Apolónia 06:36"
+        )
     else:
         travel, origin, destination, clock = parsed
         try:
@@ -296,9 +313,10 @@ def read_once(message: Message) -> None:
             reply = "Не удалось записать разовую поездку."
         else:
             _once_waiting.discard(str(message.chat.id))
+            departure = datetime.combine(travel, clock, tzinfo=LISBON)
             reply = (
-                f"Разовая поездка: {travel.isoformat()} {origin} → {destination}, "
-                f"{clock:%H:%M}."
+                f"Разовая поездка: {origin} → {destination}, "
+                f"{moment_text(departure)}."
             )
     try:
         client.send_message(message.chat.id, reply, timeout=REQUEST_TIMEOUT)

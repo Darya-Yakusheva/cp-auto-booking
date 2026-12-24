@@ -19,7 +19,18 @@ from dotenv import load_dotenv
 from book_once import book
 from closed import clear_closed_wake, drop_past, load_closed, remember, wait_closed_wake
 from telegram_bot import forget_notices, listen_schedule, load_once, notify_hourly, report
-from trips import LISBON, STATIONS, Trip, load_trips, next_departure, opens_at, retry_delay, schedule_notice, travel_date
+from trips import (
+    LISBON,
+    STATIONS,
+    Trip,
+    load_trips,
+    moment_text,
+    next_departure,
+    opens_at,
+    retry_delay,
+    schedule_notice,
+    travel_date,
+)
 
 load_dotenv()
 
@@ -217,17 +228,14 @@ def route_notice(origin: str, destination: str, departure: datetime) -> str:
     """Return the route and departure shown in a notice.
 
     Args:
-        origin: Station name, such as Porto.
-        destination: Station name, such as Lisbon.
+        origin: Station name, such as Porto Campanhã.
+        destination: Station name, such as Lisboa Santa Apolónia.
         departure: This occurrence in Europe/Lisbon.
 
     Returns:
-        Origin, destination, travel date, and departure time.
+        Origin, destination, weekday, travel date, and departure time.
     """
-    return (
-        f"{origin} → {destination}, "
-        f"{travel_date(departure)} в {departure:%H:%M}"
-    )
+    return f"{origin} → {destination}, {moment_text(departure)}"
 
 
 def retry_decision(outcome: str) -> tuple[bool, Literal["failed", "no-seats"], str]:
@@ -273,7 +281,7 @@ def retry_notice(kind: str, line: str, when: datetime, reason: str = "") -> str:
         head = "Мест нет (sem-lugares)"
     else:
         head = "Мест нет"
-    return f"{head}: {line}. Следующая попытка {when:%Y-%m-%d %H:%M}."
+    return f"{head}: {line}. Следующая попытка {moment_text(when)}."
 
 
 def _close(
@@ -398,9 +406,9 @@ def run(path: str) -> None:
         line = route_notice(trip.origin, trip.destination, departure)
         if departure not in retry_after:
             report(
-                f"Следующее бронирование: {line}.\n"
-                f"Продажа открывается {opens_at(departure):%Y-%m-%d %H:%M}.\n"
-                f"Процесс бронирования будет начат {attempt_at:%Y-%m-%d %H:%M}."
+                f"Следующее бронирование: \n{line}.\n"
+                f"Продажа открывается {moment_text(opens_at(departure))}.\n"
+                f"Процесс бронирования будет начат {moment_text(attempt_at)}."
             )
         if _skipped_while_waiting(attempt_at, departure, closed, closed_path, path):
             if departure in closed:

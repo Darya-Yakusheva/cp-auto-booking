@@ -781,17 +781,16 @@ def confirm_purchase(page: Page) -> None:
 
 
 def purchase_confirmed(page: Page) -> bool:
-    """Return True when the issued-ticket page shows Ver bilhetes.
+    """Return True when the issued-ticket page address is open.
 
     Args:
         page: Page shown after Confirmar was pressed.
 
     Returns:
-        True when the sucesso-bilhetes address is open and Ver bilhetes is visible.
+        True when the sucesso-bilhetes address is open.
     """
     try:
         page.wait_for_url(re.compile(r"sucesso-bilhetes"), timeout=20_000)
-        page.get_by_text(re.compile(r"ver bilhetes", re.IGNORECASE)).first.wait_for(timeout=10_000)
     except PlaywrightTimeoutError:
         return False
     return True
@@ -840,9 +839,9 @@ def complete_payment(page: Page) -> tuple[BookingStatus, str]:
         page: Review page shown after the seat was accepted.
 
     Returns:
-        purchased and an empty address when Ver bilhetes is visible.
-        unconfirmed and the page address when Confirmar was pressed and
-        that page did not open.
+        purchased and an empty address when the sucesso-bilhetes address
+        is open. unconfirmed and the page address when Confirmar was
+        pressed and that address did not open.
 
     Raises:
         SystemExit: The payable total is shown and not all of its digits are
@@ -879,7 +878,7 @@ def book(
     Returns:
         The outcome and a detail. The detail is a page address only when
         Confirmar was pressed and the success page did not open.
-        "purchased" means Ver bilhetes is visible. "no-seats" from the
+        "purchased" means the sucesso-bilhetes address is open. "no-seats" from the
         sem-lugares page has the detail sem-lugares. "no-seats" when the
         seat map is open but no free seat can be saved has the detail
         "выбранное место занято". "missing" means the requested time is

@@ -26,8 +26,10 @@ WEEKDAYS = (
 """tuple[tuple[str, str], ...]: Weekday order. Each item is the schedule name and the short Russian name. Monday is first."""
 
 STATIONS = {
-    "Porto": "94-2006",
-    "Lisbon": "94-31039",
+    "Porto Campanhã": "94-2006",
+    "Lisboa Oriente": "94-31039",
+    "Lisboa Santa Apolónia": "94-30007",
+    "Coimbra-B": "94-36004"
 }
 """dict[str, str]: Cities mapped to CP station ids."""
 
@@ -134,7 +136,9 @@ def regular_schedule(path: str) -> str:
         groups.setdefault((trip.origin, trip.destination, trip.departure), []).append(trip.weekday)
     for (origin, destination, departure_time), weekdays in groups.items():
         days = ", ".join(WEEKDAYS[weekday][1] for weekday in weekdays)
-        lines.append(f"{days[0].upper()}{days[1:]}. {origin} → {destination}, {departure_time:%H:%M}")
+        lines.append(
+            f"{days[0].upper()}{days[1:]}. {origin} → {destination}, в {departure_time:%H:%M}"
+        )
     return "\n".join(lines)
 
 
@@ -272,6 +276,20 @@ def cancellable(
     return rows
 
 
+def moment_text(moment: datetime) -> str:
+    """Return one moment as shown in notices.
+
+    Args:
+        moment: Instant to show. Converted to Europe/Lisbon.
+
+    Returns:
+        Weekday, date, and clock time, such as чт, 2026-12-17 в 06:36.
+    """
+    moment = moment.astimezone(LISBON)
+    weekday = WEEKDAYS[moment.weekday()][1]
+    return f"{weekday}, {moment:%Y-%m-%d} в {moment:%H:%M}"
+
+
 def occurrence_text(trip: Trip, departure: datetime) -> str:
     """Return one departure as shown on a Telegram button.
 
@@ -280,11 +298,9 @@ def occurrence_text(trip: Trip, departure: datetime) -> str:
         departure: This occurrence. Converted to Europe/Lisbon.
 
     Returns:
-        A line such as пн 10.11. Porto → Lisbon, 06:45.
+        A line such as Porto Campanhã → Lisboa Santa Apolónia, чт, 2026-12-17 в 06:36.
     """
-    departure = departure.astimezone(LISBON)
-    shown = f"{WEEKDAYS[departure.weekday()][1]} {departure:%d.%m}"
-    return f"{shown}. {trip.origin} → {trip.destination}, {departure:%H:%M}"
+    return f"{trip.origin} → {trip.destination}, {moment_text(departure)}"
 
 
 _CLOSED_REASON = {
@@ -348,10 +364,7 @@ def schedule_notice(path: str, closed: dict[datetime, str], now: datetime) -> st
             continue
         if (departure, origin, destination) in weekly:
             continue
-        shown = (
-            f"{WEEKDAYS[departure.weekday()][1]} {departure:%d.%m}. "
-            f"{origin} → {destination}, {departure:%H:%M}"
-        )
+        shown = f"{origin} → {destination}, {moment_text(departure)}"
         rows.append((departure, shown))
     rows.sort(key=lambda item: item[0])
     lines = [regular_schedule(path), "", "Ближайшие рейсы:"]
@@ -369,13 +382,10 @@ def schedule_notice(path: str, closed: dict[datetime, str], now: datetime) -> st
         stations = once.get(moment)
         if stations is not None:
             origin, destination = stations
-            shown = (
-                f"{WEEKDAYS[moment.weekday()][1]} {moment:%d.%m}. "
-                f"{origin} → {destination}, {moment:%H:%M}"
-            )
+            shown = f"{origin} → {destination}, {moment_text(moment)}"
         else:
             trip = _trip_at(trips, moment)
-            shown = occurrence_text(trip, moment) if trip is not None else f"{moment:%d.%m %H:%M}"
+            shown = occurrence_text(trip, moment) if trip is not None else moment_text(moment)
         closed_lines.append(f"{shown}, {_CLOSED_REASON.get(reason, reason)}")
     if closed_lines:
         lines.extend(["", "Закрытые:", *closed_lines])
